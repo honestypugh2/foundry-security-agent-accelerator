@@ -49,6 +49,15 @@ class DemoFolderLayoutTest(unittest.TestCase):
         self.assertEqual(Path(out[1]), ROOT / "data" / "mccp")
         self.assertEqual(Path(out[2]), ROOT / "artifacts" / "mccp")
 
+    def test_env_price_table_path_is_independent_of_notebook_cwd(self):
+        code = "from mccp.config import Settings; print(Settings.from_env(dotenv=False).price_table_path)"
+        for configured in ("data/mccp/prices.json", str(ROOT / "data/mccp/prices.json")):
+            with self.subTest(configured=configured), tempfile.TemporaryDirectory() as elsewhere:
+                env = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "MCCP_PRICE_TABLE": configured}
+                result = subprocess.run([sys.executable, "-c", code], cwd=elsewhere, env=env,
+                                        capture_output=True, text=True, check=True)
+                self.assertEqual(Path(result.stdout.strip()), ROOT / "data/mccp/prices.json")
+
     def test_docs_have_no_merge_or_root_copy_steps(self):
         for p in [ROOT / "README.md", *ROOT.glob("docs/mccp/*.md"), ROOT / "mccp/README.md", ROOT / "infra/mccp/README.md"]:
             text = p.read_text(encoding="utf-8")

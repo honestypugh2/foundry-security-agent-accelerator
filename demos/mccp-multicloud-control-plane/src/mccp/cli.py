@@ -137,7 +137,8 @@ def cmd_call(args: argparse.Namespace, settings: Settings, c: Console) -> int:
         rt = _local_runtime(settings)
         result = rt.call(args.agent, args.user, args.prompt, max_tokens=args.max_tokens)
     else:
-        agents, _ = build_inventory(settings)
+        # A synthetic gateway call needs routing metadata, not discovery calls to other clouds.
+        agents, _ = build_inventory(replace(settings, mode="local"))
         agent = find(agents, args.agent)
         token = gateway_token(settings, args.token)
         result = GatewayClient(settings).chat(agent, token, args.prompt, user_id=args.user, max_tokens=args.max_tokens)

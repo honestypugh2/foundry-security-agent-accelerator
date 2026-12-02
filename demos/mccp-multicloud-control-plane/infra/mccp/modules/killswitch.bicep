@@ -11,6 +11,7 @@ param appInsightsId string
 param budgetAmount int
 param budgetStartDate string
 param perAgentHourlyTokenKillThreshold int
+param deployAutomaticKill bool = false
 
 var apimServiceContributorRoleId = '312a565d-c81f-4fd8-895a-4e21e48d571c'
 var armApiVersion = '2024-05-01'
@@ -26,7 +27,7 @@ var armEndpoint = environment().resourceManager
 var namedValueUrl = '${armEndpoint}${substring(apim.id, 1)}/namedValues/killed-agents?api-version=${armApiVersion}'
 var namedValueReadUrl = '${armEndpoint}${substring(apim.id, 1)}/namedValues/killed-agents/listValue?api-version=${armApiVersion}'
 
-resource logicApp 'Microsoft.Logic/workflows@2019-05-01' = {
+resource logicApp 'Microsoft.Logic/workflows@2019-05-01' = if (deployAutomaticKill) {
   name: logicAppName
   location: location
   identity: { type: 'SystemAssigned' }
@@ -111,12 +112,12 @@ resource logicApp 'Microsoft.Logic/workflows@2019-05-01' = {
   }
 }
 
-resource logicAppApimContributor 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(apim.id, logicApp.id, apimServiceContributorRoleId)
+resource logicAppApimContributor 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (deployAutomaticKill) {
+  name: guid(apim.id, logicApp!.id, apimServiceContributorRoleId)
   scope: apim
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', apimServiceContributorRoleId)
-    principalId: logicApp.identity.principalId
+    principalId: logicApp!.identity.principalId
     principalType: 'ServicePrincipal'
   }
 }
@@ -130,18 +131,18 @@ resource actionGroup 'Microsoft.Insights/actionGroups@2023-01-01' = {
     emailReceivers: [
       { name: 'platform-owner', emailAddress: alertEmail, useCommonAlertSchema: true }
     ]
-    logicAppReceivers: [
+    logicAppReceivers: deployAutomaticKill ? [
       {
         name: 'killswitch-logicapp'
-        resourceId: logicApp.id
-        callbackUrl: listCallbackUrl('${logicApp.id}/triggers/manual', '2019-05-01').value
+        resourceId: logicApp!.id
+        callbackUrl: listCallbackUrl('${logicApp!.id}/triggers/manual', '2019-05-01').value
         useCommonAlertSchema: true
       }
-    ]
+    ] : []
   }
 }
 
-resource runawayAlert 'Microsoft.Insights/scheduledQueryRules@2023-03-15-preview' = {
+resource runawayAlert 'Microsoft.Insights/scheduledQueryRules@2023-03-15-preview' = if (deployAutomaticKill) {
   name: 'mccp-agent-token-runaway'
   location: location
   properties: {
@@ -213,5 +214,5 @@ resource budget 'Microsoft.Consumption/budgets@2023-11-01' = {
   }
 }
 
-output logicAppName string = logicApp.name
+output logicAppName string = deployAutomaticKill ? logicApp!.name : ''
 output actionGroupId string = actionGroup.id

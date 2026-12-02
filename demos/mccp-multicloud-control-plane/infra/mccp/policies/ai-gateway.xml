@@ -148,7 +148,7 @@
   <outbound>
     <base />
     <set-header name="x-user-remaining-quota-tokens" exists-action="override">
-      <value>@(context.Variables.ContainsKey("userRemainingQuota") ? context.Variables["userRemainingQuota"].ToString() : "")</value>
+      <value>@(context.Variables.ContainsKey("userRemainingQuota") ? Convert.ToString(context.Variables["userRemainingQuota"]) : "")</value>
     </set-header>
     <set-header name="x-agent-id" exists-action="override">
       <value>@((string)context.Variables["agentId"])</value>

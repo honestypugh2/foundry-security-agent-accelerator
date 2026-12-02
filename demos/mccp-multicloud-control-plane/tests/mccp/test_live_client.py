@@ -1,9 +1,11 @@
 """Azure-mode request shapes, checked without network calls."""
 
+import io
 import unittest
 from unittest import mock
+from urllib.error import HTTPError
 
-from mccp import gateway, killswitch
+from mccp import cli, gateway, killswitch, receipts, registry
 from mccp.config import Settings
 from mccp.models import AgentRecord
 
@@ -15,6 +17,50 @@ def azure_settings(**kw):
 
 
 class LiveClientTests(unittest.TestCase):
+    def test_gateway_cli_does_not_discover_external_inventory(self):
+        args = cli.build_parser().parse_args([
+            "call", "--mode", "azure", "--agent", "contoso-claims-triage", "--format", "json",
+        ])
+        result = gateway.parse_response(200, {}, {"usage": {}}, args.agent, args.user, False)
+        with mock.patch.object(registry.FoundryAdapter, "list_agents") as foundry, \
+             mock.patch.object(registry.BedrockAdapter, "list_agents") as bedrock, \
+             mock.patch.object(registry.AgentCoreAdapter, "list_agents") as agentcore, \
+             mock.patch.object(cli, "gateway_token", return_value="token"), \
+             mock.patch.object(cli.GatewayClient, "chat", return_value=result) as chat, \
+             mock.patch.object(cli, "emit_json"):
+            self.assertEqual(cli.cmd_call(args, azure_settings(), cli.Console(color=False)), 0)
+        foundry.assert_not_called()
+        bedrock.assert_not_called()
+        agentcore.assert_not_called()
+        self.assertEqual(chat.call_args.args[0].agent_id, args.agent)
+
+    def test_http_json_posts_without_form_and_redacts_nested_values(self):
+        response = mock.MagicMock()
+        response.status = 200
+        response.headers = {"Content-Type": "application/json"}
+        response.read.return_value = b'{"ok": true}'
+        response.__enter__.return_value = response
+        with mock.patch.object(receipts.urllib.request, "urlopen", return_value=response) as send:
+            result = receipts.http_json("POST", "https://gateway.example", body={"prompt": "hello"})
+        self.assertEqual(result, (200, {"Content-Type": "application/json"}, {"ok": True}))
+        self.assertEqual(send.call_args.args[0].data, b'{"prompt": "hello"}')
+        self.assertEqual(
+            receipts.redact([{"authorization": "secret", "nested": [{"token": "secret"}]}]),
+            [{"authorization": "***REDACTED***", "nested": [{"token": "***REDACTED***"}]}],
+        )
+
+    def test_http_form_preserves_service_error_status_and_body(self):
+        error = HTTPError(
+            "https://gateway.example", 429, "Too Many Requests", None,
+            io.BytesIO(b'{"error": "budget_exceeded"}'),
+        )
+        with mock.patch.object(receipts.urllib.request, "urlopen", side_effect=error) as send:
+            result = receipts.http_json(
+                "POST", "https://gateway.example", form={"scope": "read write"},
+            )
+        self.assertEqual(result, (429, {}, {"error": "budget_exceeded"}))
+        self.assertEqual(send.call_args.args[0].data, b"scope=read+write")
+
     def test_defaults_match_bicep(self):
         s = Settings()
         self.assertEqual(s.foundry_model_deployment, "policy-model")

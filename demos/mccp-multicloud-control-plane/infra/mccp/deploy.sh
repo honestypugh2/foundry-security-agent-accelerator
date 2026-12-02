@@ -11,6 +11,7 @@
 # Options: --email you@company.com (default: your az login user)   --okta (use Okta instead of Entra)
 #          --what-if-only   --yes (skip the confirmation)   --sku BasicV2|StandardV2|Developer
 set -euo pipefail
+umask 077
 
 RG="rg-contoso-mccp"; LOCATION=""; ATTACH_RG=""; EMAIL="${MCCP_ALERT_EMAIL:-}"; IDP="entra"
 WHATIF_ONLY=0; ASSUME_YES=0; SKU="${MCCP_APIM_SKU:-BasicV2}"
@@ -94,14 +95,14 @@ az group create -n "$RG" -l "$LOCATION" --tags purpose=mccp-demo owner="$EMAIL" 
 step "6/8 Validate + what-if"
 az deployment group validate -g "$RG" -f "$MAIN" -p "$PARAMS" -o none && ok "ARM validation passed"
 az deployment group what-if -g "$RG" -f "$MAIN" -p "$PARAMS" --result-format ResourceIdOnly
-[[ $WHATIF_ONLY -eq 1 ]] && { ok "What-if only: nothing was deployed"; exit 0; }
+[[ $WHATIF_ONLY -eq 1 ]] && { ok "Preview complete: providers/resource group prepared; template resources were not deployed"; exit 0; }
 if [[ $ASSUME_YES -ne 1 ]]; then read -r -p "Deploy now? API Management v2 usually takes 5-15 minutes. [y/N] " a; [[ "$a" =~ ^[Yy]$ ]] || exit 0; fi
 
 step "7/8 Deploy"
 NAME="mccp-$(date +%Y%m%d%H%M)"
 az deployment group create -g "$RG" -n "$NAME" -f "$MAIN" -p "$PARAMS" -o none && ok "Deployment $NAME succeeded"
 OUT=$(az deployment group show -g "$RG" -n "$NAME" --query properties.outputs -o json)
-val() { python3 -c "import json,sys; print(json.load(sys.stdin)['$1']['value'])" <<<"$OUT"; }
+val() { python3 -c "import json,sys; print({k.upper():v for k,v in json.load(sys.stdin).items()}['$1']['value'])" <<<"$OUT"; }
 APIM_ID=$(val APIM_RESOURCE_ID)
 KEY=$(az rest --method post --url "https://management.azure.com${APIM_ID}/subscriptions/agent-contoso-claims-triage/listSecrets?api-version=2024-05-01" --query primaryKey -o tsv)
 ENVF="$ROOT/.env.mccp.azure"
@@ -116,6 +117,7 @@ FOUNDRY_PROJECT_ENDPOINT=$(val FOUNDRY_PROJECT_ENDPOINT)
 FOUNDRY_MODEL_DEPLOYMENT=$(val FOUNDRY_MODEL_DEPLOYMENT)
 LOG_ANALYTICS_WORKSPACE_ID=$(val LOG_ANALYTICS_WORKSPACE_ID)
 ENV
+chmod 600 "$ENVF"
 grep -qx ".env.mccp.azure" "$ROOT/.gitignore" 2>/dev/null || echo ".env.mccp.azure" >> "$ROOT/.gitignore"
 ok "Wrote $ENVF (subscription key for agent-contoso-claims-triage included; file is git-ignored)"
 
@@ -124,25 +126,29 @@ TOKEN=$(az account get-access-token --resource https://cognitiveservices.azure.c
 GW=$(val APIM_GATEWAY_URL); DEP=$(val FOUNDRY_MODEL_DEPLOYMENT)
 mkdir -p "$OUTDIR"; code=000
 for i in 1 2 3 4 5 6; do
-  code=$(curl -s -o "$SMOKE" -w '%{http_code}' -X POST "$GW/ai/openai/deployments/$DEP/chat/completions?api-version=2025-04-01-preview" \
+  code=$(curl -sS --connect-timeout 10 --max-time 60 -o "$SMOKE" -w '%{http_code}' -X POST "$GW/ai/openai/deployments/$DEP/chat/completions?api-version=2025-04-01-preview" \
     -H "Authorization: Bearer $TOKEN" -H "Ocp-Apim-Subscription-Key: $KEY" -H "Content-Type: application/json" \
     -H "x-agent-id: contoso-claims-triage" -H "x-cloud: azure" -H "x-cost-center: CC-1001" \
     -d '{"messages":[{"role":"user","content":"Reply with OK"}],"max_completion_tokens":200,"reasoning_effort":"minimal"}' || echo 000)
   [[ "$code" == "200" ]] && break
-  warn "HTTP $code (attempt $i/6; the role assignment can take a few minutes to apply) — retrying in 30s"; sleep 30
+  # Only an explicit backend permission-propagation failure is eligible for retry.
+  [[ "$code" == "403" ]] && python3 -c 'import json,sys; e=json.load(open(sys.argv[1])).get("error", {}); sys.exit(0 if isinstance(e, dict) and e.get("code") == "PermissionDenied" else 1)' "$SMOKE" \
+    || die "Smoke failed with HTTP $code. Inspect $SMOKE privately; do not retry budget/quota failures."
+  [[ "$i" == "6" ]] && break
+  warn "Backend permission denied (attempt $i/6; role propagation may take a few minutes) — retrying in 30s"; sleep 30
 done
-if [[ "$code" == "200" ]]; then ok "HTTP 200 through the gateway: $(python3 -c "import json;d=json.load(open('$SMOKE'));print(d['usage'])" 2>/dev/null)"
-else warn "Last response: $(head -c 400 "$SMOKE" 2>/dev/null)"; fi
+[[ "$code" == "200" ]] || die "Smoke failed after bounded role-propagation retries. Inspect $SMOKE privately."
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["choices"][0]["message"]["content"].strip(), "Empty model response"; assert d["usage"]["total_tokens"] > 0, "Missing model usage"' "$SMOKE" \
+  || die "HTTP 200 did not contain a nonempty model response and usage."
+ok "HTTP 200 through the gateway; nonempty model content and usage verified."
 
 cat <<NEXT
 
 Next:
-  1. Portal → Application Insights $(val APPLICATIONINSIGHTS_NAME) → Usage and estimated costs → Custom metrics →
-     "Enable alerting on custom metric dimensions" (the automatic kill alert splits token metrics by agent).
+  1. Portal → Application Insights $(val APPLICATIONINSIGHTS_NAME): inspect actual gateway telemetry.
   2. PYTHONPATH=src python3 -m mccp call --mode azure --agent contoso-claims-triage
-  3. PYTHONPATH=src python3 -m mccp kill --mode azure --agent contoso-rev-cycle-coder            # DRY_RUN
-     PYTHONPATH=src python3 -m mccp kill --mode azure --agent contoso-rev-cycle-coder --authorize # real stop
-     PYTHONPATH=src python3 -m mccp revive --mode azure --agent contoso-rev-cycle-coder --authorize
-  Cleanup: az group delete -n $RG --yes --no-wait   (then purge the soft-deleted APIM: az apim deletedservice purge
-           --service-name <name> --location $LOCATION). ATTACH mode leaves the lab's Foundry account untouched.
+  3. Automatic kill execution was not deployed. Demonstrate kill/423/revive in local mode only.
+  4. Follow docs/mccp/AZURE_LIVE_DEMO.md for preflight, presentation, recovery and teardown.
+  Cleanup is destructive and requires separate explicit approval of the exact group inventory.
+  Paid resources continue billing until removed; there is no automatic cleanup or hard spending cap.
 NEXT

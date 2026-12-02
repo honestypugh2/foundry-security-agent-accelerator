@@ -32,3 +32,4 @@ param monthlyTokenQuotaPerUserTier2 = int(readEnvironmentVariable('MCCP_USER_TIE
 param monthlyTokenQuotaPerAgent = int(readEnvironmentVariable('MCCP_AGENT_MONTHLY_TOKENS', '100000000'))
 param budgetAmount = int(readEnvironmentVariable('MCCP_BUDGET_USD', '500'))
 param perAgentHourlyTokenKillThreshold = int(readEnvironmentVariable('MCCP_KILL_TOKENS_PER_HOUR', '2000000'))
+param deployAutomaticKill = false

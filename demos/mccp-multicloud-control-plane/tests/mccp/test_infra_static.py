@@ -3,6 +3,10 @@ module paths, parameters passed vs declared, outputs referenced vs declared, loa
 and both identity variants of the gateway policy. `az bicep build` (deploy.sh step 4) is still the real check."""
 
 import re
+import json
+import os
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -135,6 +139,61 @@ class InfraStaticTests(unittest.TestCase):
         apim = (INFRA / "modules" / "apim.bicep").read_text(encoding="utf-8")
         self.assertIn("scope: '/products/${product.name}'", apim)
         self.assertIn("instrumentationKey:", apim)
+
+    def test_demo_omits_automatic_kill_execution(self):
+        main = (INFRA / "main.bicep").read_text(encoding="utf-8")
+        kill = (INFRA / "modules" / "killswitch.bicep").read_text(encoding="utf-8")
+        self.assertIn("param deployAutomaticKill bool = false", main)
+        self.assertIn("deployAutomaticKill: deployAutomaticKill", main)
+        for resource in ("logicApp", "logicAppApimContributor", "runawayAlert"):
+            self.assertRegex(kill, rf"resource {resource} '[^']+' = if \(deployAutomaticKill\)")
+        self.assertIn("logicAppReceivers: deployAutomaticKill ? [", kill)
+        self.assertIn("output logicAppName string = deployAutomaticKill ? logicApp!.name : ''", kill)
+
+    def test_quota_header_uses_supported_apim_conversion(self):
+        policy = self._policy("entra")
+        self.assertIn('Convert.ToString(context.Variables["userRemainingQuota"])', policy)
+        self.assertNotIn('context.Variables["userRemainingQuota"].ToString()', policy)
+
+    def test_deploy_smoke_checks_content_and_bounds_permission_retries(self):
+        script = (INFRA / "deploy.sh").read_text(encoding="utf-8")
+        smoke = 'mkdir -p "$OUTDIR"; code=000' + script.split(
+            'mkdir -p "$OUTDIR"; code=000', 1,
+        )[1].split("cat <<NEXT", 1)[0]
+        stubs = """
+set -euo pipefail
+ok() { :; }
+warn() { :; }
+die() { echo "$*" >&2; exit 1; }
+sleep() { :; }
+curl() {
+    printf '%s' "$TEST_BODY" > "$SMOKE"
+    echo call >> "$OUTDIR/calls"
+    printf '%s' "$TEST_CODE"
+}
+"""
+        cases = [
+            ("200", '{"choices":[{"message":{"content":"OK"}}],"usage":{"total_tokens":3}}', 0, 1),
+            ("200", '{"choices":[{"message":{"content":""}}],"usage":{"total_tokens":3}}', 1, 1),
+            ("429", '{"error":{"code":"budget_exceeded"}}', 1, 1),
+            ("403", '{"error":{"code":"PermissionDenied"}}', 1, 6),
+        ]
+        for code, body, expected_exit, attempts in cases:
+            with self.subTest(code=code, body=body), tempfile.TemporaryDirectory() as d:
+                env = {**os.environ, "OUTDIR": d, "SMOKE": f"{d}/response.json",
+                       "TEST_CODE": code, "TEST_BODY": body,
+                       "GW": "https://offline.invalid", "DEP": "test", "TOKEN": "synthetic", "KEY": "synthetic"}
+                result = subprocess.run(["bash", "-c", stubs + smoke], env=env, capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, expected_exit, result.stderr.decode())
+                self.assertEqual(len((Path(d) / "calls").read_text().splitlines()), attempts)
+
+    def test_deploy_reads_case_insensitive_arm_output_names(self):
+        script = (INFRA / "deploy.sh").read_text(encoding="utf-8")
+        function = next(line for line in script.splitlines() if line.startswith("val()"))
+        env = {**os.environ, "OUT": json.dumps({"foundrY_MODEL_DEPLOYMENT": {"value": "policy-model"}})}
+        result = subprocess.run(["bash", "-c", function + "\nval FOUNDRY_MODEL_DEPLOYMENT"],
+                                env=env, text=True, capture_output=True, check=True, timeout=5)
+        self.assertEqual(result.stdout.strip(), "policy-model")
 
 
 if __name__ == "__main__":

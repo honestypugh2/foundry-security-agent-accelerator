@@ -93,6 +93,9 @@ class Settings:
             load_dotenv(REPO_ROOT / ".env")
             load_dotenv(REPO_ROOT / ".env.mccp.azure")  # written by infra/mccp/deploy.sh
         data_dir = Path(_env("MCCP_DATA_DIR") or REPO_ROOT / "data" / "mccp")
+        price_table_path = Path(_env("MCCP_PRICE_TABLE") or data_dir / "prices.json")
+        if not price_table_path.is_absolute():
+            price_table_path = REPO_ROOT / price_table_path
         return cls(
             mode=mode,
             apim_gateway_url=_env("APIM_GATEWAY_URL").rstrip("/"),
@@ -123,7 +126,7 @@ class Settings:
             applicationinsights_connection_string=_env("APPLICATIONINSIGHTS_CONNECTION_STRING"),
             log_analytics_workspace_id=_env("LOG_ANALYTICS_WORKSPACE_ID"),
             aws_region=_env("AWS_REGION", "us-east-1"),
-            price_table_path=Path(_env("MCCP_PRICE_TABLE") or data_dir / "prices.json"),
+            price_table_path=price_table_path,
             data_dir=data_dir,
             artifacts_dir=Path(_env("MCCP_ARTIFACTS_DIR") or REPO_ROOT / "artifacts" / "mccp"),
             demo_date=_env("MCCP_DEMO_DATE", DEFAULT_DEMO_DATE),

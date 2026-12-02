@@ -1,6 +1,6 @@
 // mccp — Multi-cloud AI Control Plane (Contoso Health demo)
 // Deploys the API Management AI gateway (with the mccp policy), Log Analytics + App Insights for the gateway,
-// and the automated kill switch (alert -> action group -> Logic App -> APIM named value) plus a budget.
+// and an email-only budget. Legacy automatic kill execution is opt-in and omitted for safe demos.
 //
 // Two ways to get a model behind the gateway:
 //   * NEW     (default)  create a Foundry (AIServices) account + project + model deployment in this resource group.
@@ -91,6 +91,9 @@ param budgetAmount int = 500
 
 @description('Token threshold per agent per hour that triggers the automatic kill (scheduled query alert).')
 param perAgentHourlyTokenKillThreshold int = 2000000
+
+@description('Deploy legacy automatic kill execution resources. Keep false for demos: this path does not implement policy and independent approval controls.')
+param deployAutomaticKill bool = false
 
 @description('Budget start date (first day of the current month).')
 param budgetStartDate string = '${utcNow('yyyy-MM')}-01'
@@ -192,6 +195,7 @@ module killswitch 'modules/killswitch.bicep' = {
     budgetAmount: budgetAmount
     budgetStartDate: budgetStartDate
     perAgentHourlyTokenKillThreshold: perAgentHourlyTokenKillThreshold
+    deployAutomaticKill: deployAutomaticKill
   }
 }
 
@@ -205,3 +209,4 @@ output FOUNDRY_MODEL_DEPLOYMENT string = foundryDeploymentName
 output APPLICATIONINSIGHTS_NAME string = monitoring.outputs.appInsightsName
 output LOG_ANALYTICS_WORKSPACE_ID string = monitoring.outputs.logAnalyticsCustomerId
 output KILLSWITCH_LOGIC_APP_NAME string = killswitch.outputs.logicAppName
+output AUTOMATIC_KILL_DEPLOYED bool = deployAutomaticKill

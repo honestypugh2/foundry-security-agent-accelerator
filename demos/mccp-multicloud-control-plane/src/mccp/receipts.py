@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,7 +29,7 @@ def redact(data: Any) -> Any:
             for k, v in cast(dict[str, Any], data).items()
         }
     if isinstance(data, list):
-        return [redact(v) for v in data]
+        return [redact(v) for v in cast(list[Any], data)]
     return data
 
 
@@ -66,8 +67,6 @@ def http_json(method: str, url: str, headers: dict[str, str] | None = None, body
     hdrs = {"Accept": "application/json", **(headers or {})}
     data: bytes | None = None
     if form is not None:
-        import urllib.parse
-
         data = urllib.parse.urlencode(form).encode()
         hdrs["Content-Type"] = "application/x-www-form-urlencoded"
     elif body is not None:

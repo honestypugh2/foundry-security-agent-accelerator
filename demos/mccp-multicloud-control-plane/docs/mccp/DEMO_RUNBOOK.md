@@ -4,9 +4,12 @@
 
 ```bash
 cd <repo>/demos/mccp-multicloud-control-plane
-rm -rf artifacts/mccp
-uv run python -m mccp demo --mode local --color | less -R     # rehearsal; without uv: PYTHONPATH=src python3 -m mccp ...
+MCCP_ARTIFACTS_DIR="$(mktemp -d /tmp/mccp-rehearsal.XXXXXX)" \
+PYTHONPATH=src ../../.venv/bin/python -m mccp demo --mode local --color
 ```
+
+No deletion is needed. This rehearsal writes to a fresh temporary directory and
+preserves existing artifacts and receipts.
 
 Everything shown is **SIMULATED** and runs offline. Say so at the start: "This is the local mode of the same code that runs against Azure. Every action that would change a real system shows a dry-run receipt."
 
@@ -45,15 +48,11 @@ rate-limit throttle, and carries no retry hint. Resolve the budget condition bef
 No live budget or invoice-cap claim follows from the local parser tests.
 
 ## Optional live segment (only if deployed and rehearsed)
-Deploy once beforehand, from `demos/mccp-multicloud-control-plane`: `infra/mccp/deploy.sh --rg rg-contoso-mccp --attach-rg <your-lab-rg>` (writes `.env.mccp.azure`, ends with an HTTP 200 smoke test).
-```bash
-PYTHONPATH=src python3 -m mccp call   --mode azure --agent contoso-claims-triage                 # 200, uses your az login token
-PYTHONPATH=src python3 -m mccp kill   --mode azure --agent contoso-claims-triage                 # DRY_RUN receipt first
-PYTHONPATH=src python3 -m mccp kill   --mode azure --agent contoso-claims-triage --authorize     # real stop
-PYTHONPATH=src python3 -m mccp call   --mode azure --agent contoso-claims-triage                 # expect 423 once propagated
-PYTHONPATH=src python3 -m mccp revive --mode azure --agent contoso-claims-triage --authorize
-```
-Show the APIM named value `killed-agents` change in the portal (APIs → Named values) and the Logic App run history.
+Use [Azure live demo operations](AZURE_LIVE_DEMO.md) for deployment, preflight,
+demonstration, recovery and teardown. The approved live segment is an Entra-authenticated
+gateway/model call only. Automatic kill execution is omitted by default; the budget
+action group is email-only. Keep kill/423/revive in **local SIMULATED mode**.
+Do not run Azure kill/revive with `--authorize` or claim Logic App run history exists.
 
 ## Fallbacks
 * If colours don't render: add `--no-color`. The story reads the same.

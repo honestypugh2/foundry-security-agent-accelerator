@@ -20,8 +20,8 @@
 | AWS (optional) | Credentials allowed to call `bedrock-agent:ListAgents`, `bedrock-agentcore-control:ListAgentRuntimes` (VALIDATE), and `iam:PutRolePolicy`/`DeleteRolePolicy` on the agent roles |
 
 ## 2. Set up in VS Code
-1. In your clone of `foundry-security-agent-accelerator`: `git checkout -b feature/multicloud-control-plane`.
-2. Unzip into a new folder: `mkdir -p demos/mccp-multicloud-control-plane && unzip -o <path-to>/mccp-multicloud-control-plane-addon.zip -d demos/mccp-multicloud-control-plane`, then `cd demos/mccp-multicloud-control-plane`. Every command below runs from this folder.
+1. In your clone of `foundry-security-agent-accelerator`, preserve existing edits before switching to the existing branch: `git checkout feature/multicloud-control-plane`.
+2. The Dec 2 refresh is integrated; no ZIP or updater is needed. Never extract archives over the clone. Run `cd demos/mccp-multicloud-control-plane`. Every command below runs from this folder.
 3. Run `uv sync` (this folder's own `pyproject.toml` and `.venv`; the base repo is not touched). Add extras with `uv sync --extra azure --extra aws --extra okta --extra notebooks` when you need them.
 4. Run `uv run python -m mccp demo --mode local --color`. A colour terminal is recommended.
 5. Open `notebooks/mccp/*.ipynb` and select this folder's `.venv` as the kernel. Keep `RUN_LIVE = False` until you deploy.

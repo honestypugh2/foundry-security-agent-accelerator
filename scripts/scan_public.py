@@ -14,6 +14,8 @@ PUBLIC_ROLE_IDS = frozenset(
         "8ebe5a00-799e-43f5-93ac-243d3dce84a7",  # Search Index Data Contributor
         "a97b65f3-24c7-4388-baec-2e87135dc908",  # Cognitive Services User
         "73c42c96-874c-492b-b04d-ab87d138a893",  # Log Analytics Reader
+        "312a565d-c81f-4fd8-895a-4e21e48d571c",  # API Management Service Contributor
+        "5e0bd9bd-7b93-4f28-af87-19fc36ad61bd",  # Cognitive Services OpenAI User
     }
 )
 

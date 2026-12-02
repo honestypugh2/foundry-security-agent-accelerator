@@ -2,40 +2,39 @@
 
 A self-contained demo that lives in **`demos/mccp-multicloud-control-plane/`** of
 [`foundry-security-agent-accelerator`](https://github.com/honestypugh2/foundry-security-agent-accelerator).
-It does not change any file outside this folder: it has its own `pyproject.toml`, `.venv`, `.env`, `.gitignore` and `artifacts/`.
+Normal demo commands do not change files outside this folder: it has its own `pyproject.toml`, `.venv`, `.env`, `.gitignore` and `artifacts/`.
 
 What it shows: one inventory of agents across Azure, AWS and SaaS; agent identity (Entra or Okta); token and dollar limits at the
 Azure API Management AI gateway; FinOps forecasts; and a kill switch with receipts. All data is synthetic ("Contoso Health").
 
 ## Set up (WSL2 / Linux / macOS)
 
+The Dec 2 additions are integrated in this checkout. No update ZIP or installer is needed.
+Do not extract archives over your clone. Preserve existing edits before switching branches.
+
 ```bash
-# 1. Go to your clone and start a branch (commit or stash open changes first)
+# 1. Use the existing demo branch (switch only with your edits safely preserved)
 cd ~/foundry-security-agent-accelerator
 git status
-git checkout -b feature/multicloud-control-plane      # creates the branch and switches to it
+git checkout feature/multicloud-control-plane
 
-# 2. Unzip into a NEW folder under demos/ (nothing goes to /tmp or the repo root)
-sudo apt-get install -y unzip                          # only if unzip is missing
-mkdir -p demos/mccp-multicloud-control-plane
-unzip -o "/mnt/c/Users/<WindowsUser>/Downloads/mccp-multicloud-control-plane-addon.zip" \
-      -d demos/mccp-multicloud-control-plane
+# 2. Run the integrated demo offline (no Azure, no credentials, no cost)
 cd demos/mccp-multicloud-control-plane
-chmod +x infra/mccp/deploy.sh
-
-# 3. Run it offline (no Azure, no credentials, no cost)
 uv run python -m mccp demo --mode local --color        # 12-scene story
-uv run pytest -q                                       # expect: 58 passed
+uv run pytest -q                                       # unit and static tests
+uv run python -m mccp register-external --format json   # DRY_RUN request plans only
 #    without uv:
 #    PYTHONPATH=src python3 -m mccp demo --mode local --color
 #    python3 -m unittest discover -s tests/mccp -q
 
-# 4. Commit the demo folder on the branch
+# 3. Check base-repo CI locally
 cd ../..
-git add demos/mccp-multicloud-control-plane
-git commit -m "Add multi-cloud AI control plane demo (demos/mccp-multicloud-control-plane)"
-git push -u origin feature/multicloud-control-plane
+make lint format-check secret-scan
 ```
+
+The root Ruff configuration excludes only this standalone demo; the public-source scanner still checks it.
+The optional `python3.12 tools/patch_base_repo_ci.py` helper previews repairs for older checkouts, and
+writes only with `--apply`. The two root-repository fixes are already applied here; do not rerun an updater.
 
 `uv run` creates `demos/mccp-multicloud-control-plane/.venv` the first time (git-ignored). Run it from this folder, not the repo root,
 so it uses this folder's `pyproject.toml` and leaves the base repo's environment alone.
@@ -63,6 +62,7 @@ See [infra/mccp/README.md](infra/mccp/README.md) for what ATTACH and NEW change.
 | `make whatif ATTACH_RG=<lab-rg>` | Compile, validate and what-if (deploys nothing) |
 | `make deploy ATTACH_RG=<lab-rg>` | Deploy (asks before it changes anything) |
 | `make clean` | Delete `artifacts/mccp` |
+| `uv run python -m mccp register-external` | Plan Foundry external-agent registrations for AWS and Snowflake agents from the fixture; DRY_RUN only, no cloud calls |
 
 ## Folder map
 
@@ -77,7 +77,20 @@ See [infra/mccp/README.md](infra/mccp/README.md) for what ATTACH and NEW change.
 | `otel/`, `datadog/` | OpenTelemetry Collector config, Datadog monitor and webhook payload |
 | `mccp/README.md` | Command reference |
 | `.env.example` | Settings template: copy to `.env` in this folder for live mode |
+| `tools/patch_base_repo_ci.py` | Optional Python 3.12 helper for older checkouts; previews root CI fixes by default |
 | `BUILD_REPORT.md` | What was built and tested, and what is still VALIDATE |
+
+## Dec 2 additions and boundaries
+
+* `register-external [--agent A]` records proposed `ExternalAgentDefinition` requests and the required
+  `invoke_agent` / `gen_ai.agent.id` correlation. Registration is metadata, not hosting or enforcement.
+  The new command uses only fixture inventory, even with `--mode azure`; live registration is disabled
+  until policy and exact, expiring, independent approval are connected. `--mode azure --authorize` fails explicitly.
+* Gateway responses with HTTP 429 and `x-ms-budget-cause` are reported as `budget_blocked`, not transient
+  throttling. Retry-After is suppressed for those responses; resolve the budget block before retrying.
+* Entra fixture IDs are explicitly synthetic, non-UUID placeholders; deployment role IDs remain public
+  built-in identifiers. No GUID scan category or credential scan is disabled.
+* Product release status, live SDK compatibility and cloud behavior remain **VALIDATE**, not local test results.
 
 ## PR checklist
 - [ ] `uv run pytest -q` passes and `uv run python -m mccp demo --mode local` runs offline

@@ -5,11 +5,13 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from mccp.config import REPO_ROOT, Settings
 from mccp.demo import LocalRuntime, build_local_runtime, run_demo
+from mccp.foundry_external import candidates, register_external
 from mccp.finops import (PriceTable, attach_models, breach_alert_payload, evaluate, limits_for, load_budgets, load_usage,
                          query_log_analytics)
 from mccp.gateway import GatewayClient, gateway_token
@@ -109,6 +111,27 @@ def cmd_sync(args: argparse.Namespace, settings: Settings, c: Console) -> int:
     return 0
 
 
+def cmd_register_external(args: argparse.Namespace, settings: Settings, c: Console) -> int:
+    if not settings.is_local and args.authorize:
+        raise RuntimeError(
+            "Live external-agent registration is disabled: policy and exact, expiring, "
+            "independent approval are not connected. Omit --authorize for a DRY_RUN plan."
+        )
+    agents, _ = build_inventory(replace(settings, mode="local"))
+    chosen = [find(agents, args.agent)] if args.agent else candidates(agents)
+    if not chosen:
+        raise RuntimeError("No supported external agents found in the fixture inventory")
+    writer = _writer(settings)
+    receipts = [register_external(settings, writer, agent, authorize=args.authorize) for agent in chosen]
+    if args.format == "json":
+        emit_json([{"target": r.target, "status": r.status, "request": r.request, "detail": r.detail} for r in receipts])
+    else:
+        c.say("Foundry external-agent registration plans (fixture inventory, DRY_RUN only). "
+              "Metadata only: Foundry does not proxy or block external agents.")
+        _print_receipts(c, receipts)
+    return 0
+
+
 def cmd_call(args: argparse.Namespace, settings: Settings, c: Console) -> int:
     if settings.is_local:
         rt = _local_runtime(settings)
@@ -122,6 +145,8 @@ def cmd_call(args: argparse.Namespace, settings: Settings, c: Console) -> int:
         emit_json(result.__dict__)
     else:
         line = f"HTTP {result.status} {result.outcome} {result.error} · consumed={result.tokens_consumed} remaining_tpm={result.remaining_tokens} user_quota_left={result.user_remaining_quota}"
+        if result.outcome == "budget_blocked":
+            line += f" · budget_cause={result.budget_cause}; do not retry until the budget block is resolved"
         (c.ok if result.status == 200 else c.warn if result.status in (403, 429) else c.deny)(line + (" [SIMULATED]" if result.simulated else ""))
     return 0 if result.status == 200 else 1
 
@@ -228,6 +253,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--max-tokens", type=int, default=256)
     s.add_argument("--token", default="", help="azure mode: bearer token (else Entra via az login, or Okta client credentials when MCCP_IDENTITY_PROVIDER=okta)")
     s.set_defaults(func=cmd_call)
+    s = sub.add_parser("register-external", parents=[common],
+                       help="plan AWS / SaaS external-agent registrations (offline fixture, DRY_RUN only)")
+    s.add_argument("--agent", default="", help="one external agent id (default: all supported fixture agents)")
+    s.add_argument("--authorize", action="store_true", help="local remains DRY_RUN; live writes are disabled")
+    s.set_defaults(func=cmd_register_external)
     s = sub.add_parser("spend", parents=[common], help="spend, forecast and budget status")
     s.add_argument("--scope", choices=["agent", "user", "cost_center"], default="agent")
     s.set_defaults(func=cmd_spend)

@@ -35,6 +35,7 @@ class CallResult:
     user_remaining_quota: int | None = None
     tokens_consumed: int | None = None
     retry_after: int | None = None
+    budget_cause: str = ""
     error: str = ""
     decided_by: str = ""
     body: dict[str, Any] = field(default_factory=dict)
@@ -55,16 +56,20 @@ def parse_response(status: int, headers: dict[str, str], body: Any, agent_id: st
     err = body.get("error", "")
     if isinstance(err, dict):  # OpenAI-style {"error": {"code": ...}}
         err = err.get("code") or err.get("message", "")
+    # Budget decisions are not transient throttles, even when Retry-After is present.
+    budget_cause = {k.lower(): v for k, v in headers.items()}.get("x-ms-budget-cause", "")
+    outcome = "budget_blocked" if status == 429 and budget_cause else OUTCOMES.get(status, "error")
     return CallResult(
         status=status,
-        outcome=OUTCOMES.get(status, "error"),
+        outcome=outcome,
         agent_id=agent_id,
         user_id=user_id,
         remaining_tokens=_int(headers, "x-remaining-tokens"),
         agent_remaining_quota=_int(headers, "x-agent-remaining-quota-tokens"),
         user_remaining_quota=_int(headers, "x-user-remaining-quota-tokens"),
         tokens_consumed=_int(headers, "x-tokens-consumed"),
-        retry_after=_int(headers, "Retry-After"),
+        retry_after=None if outcome == "budget_blocked" else _int(headers, "Retry-After"),
+        budget_cause=budget_cause,
         error=str(err),
         decided_by=decided_by,
         body=body,

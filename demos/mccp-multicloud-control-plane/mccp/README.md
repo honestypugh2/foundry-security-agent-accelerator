@@ -31,17 +31,22 @@ uv run pytest -q                                         # or: python3 -m unitte
 | `demo` | The 12-scene story: inventory → ServiceNow sync → identity → allowed calls → runaway (429, then 403) → spend & forecast → alert + approval → kill (423) → global drill (503) → revive (200) → summary |
 | `inventory [--format json]` | The unified inventory (fixture in local mode; Foundry/Bedrock/AgentCore adapters + fixture in azure mode, with warnings instead of made-up rows) |
 | `sync-servicenow [--authorize]` | Table API upsert payloads; DRY_RUN receipts unless authorized in azure mode |
-| `call --agent A --user U [--prompt P]` | One call through the gateway (simulator locally; APIM with an Okta token in azure mode) |
+| `call --agent A --user U [--prompt P]` | One call through the gateway (simulator locally; Entra by default in azure mode, or Okta when configured) |
 | `spend --scope agent\|user\|cost_center` | MTD spend, linear + burn-rate forecast, status, recommended action |
 | `alert-payload --agent A` | The Azure Monitor common-alert-schema payload the kill-switch Logic App receives |
 | `kill --agent A \| --user U \| --global [--hard] [--authorize]` | Kill switch across every enforcement point (receipts in `artifacts/mccp/receipts/`) |
 | `revive ...` | Reverses the kill |
 | `approve --user U --approver X [--authorize]` | Approval for more: adds the user to the `quota-tier2-users` named value |
+| `register-external [--agent A] [--authorize]` | Fixture-based DRY_RUN plans for AWS / Snowflake external-agent registration; no cloud calls. Azure-mode `--authorize` is rejected |
 | `policy-map` | Checks that every APIM XML element has a simulator function |
 
 Common flags: `--mode local|azure`, `--format text|json`, `--no-color`, `--color`.
 Without `--authorize`, every mutation writes a **DRY_RUN** receipt and changes nothing.
 In local mode, `--authorize` changes only the simulated gateway (`artifacts/mccp/local_state.json`); Okta, ServiceNow and AWS stay DRY_RUN.
+`register-external` always remains DRY_RUN in local mode, including with `--authorize`.
+Live registration requires policy and exact, expiring, independent approval integration and is not implemented.
+An HTTP 429 with `x-ms-budget-cause` is reported as `budget_blocked` with no retry hint;
+ordinary 429 responses retain their throttle retry hint.
 
 ## Docs
 
@@ -49,7 +54,7 @@ In local mode, `--authorize` changes only the simulated gateway (`artifacts/mccp
 * [docs/mccp/ARCHITECTURE.md](../docs/mccp/ARCHITECTURE.md): planes, flows, diagrams
 * [docs/mccp/DEMO_RUNBOOK.md](../docs/mccp/DEMO_RUNBOOK.md): minute-by-minute demo script
 * [infra/mccp/README.md](../infra/mccp/README.md): deploy, what-if, cleanup
-* [README.md](../README.md): set up in `demos/mccp-multicloud-control-plane`, branch, unzip, run, commit
+* [README.md](../README.md): run the integrated demo from the existing branch; no update archive required
 
 ## Honesty notes
 

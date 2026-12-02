@@ -25,6 +25,25 @@ Everything shown is **SIMULATED** and runs offline. Say so at the start: "This i
 | 21–22 | Scene 11–12: revive + summary | (same run) | green `HTTP 200` after revive; summary table 200/401/403/423/429/503 | "Every action left a receipt." Show a file from `artifacts/mccp/receipts/demo/`. |
 | 22–25 | Drill-down / Q&A | `PYTHONPATH=src python -m mccp kill --agent contoso-patient-scheduling --hard` then `cat artifacts/mccp/receipts/*-kill-aws-iam-*.json` | DRY_RUN receipts incl. `iam.put_role_policy` deny and APIM subscription `PATCH … state: suspended` | "AWS agents get an IAM deny as a second backstop. Nothing happens without `--authorize`." |
 
+## External-agent drill-down (2 min, offline)
+
+```bash
+uv run python -m mccp register-external --format json
+cat artifacts/mccp/receipts/*register-external*supply-forecast*.json
+```
+
+These are **DRY_RUN request plans** for the AWS Bedrock, AgentCore and Snowflake fixture agents,
+not evidence of registrations in Foundry. The request describes an `ExternalAgentDefinition`
+and an `otel_agent_id` matching `gen_ai.agent.id`; live SDK support, top-level `invoke_agent`
+span correlation, App Insights connectivity and permissions remain **VALIDATE**.
+Registration is metadata only, not hosting, proxying or blocking: enforcement stays at the
+gateway, identity provider and cloud IAM. Live writes are disabled until policy and exact,
+expiring, independent approval are connected.
+
+A gateway HTTP 429 carrying `x-ms-budget-cause` is shown as `budget_blocked`, not an ordinary
+rate-limit throttle, and carries no retry hint. Resolve the budget condition before retrying.
+No live budget or invoice-cap claim follows from the local parser tests.
+
 ## Optional live segment (only if deployed and rehearsed)
 Deploy once beforehand, from `demos/mccp-multicloud-control-plane`: `infra/mccp/deploy.sh --rg rg-contoso-mccp --attach-rg <your-lab-rg>` (writes `.env.mccp.azure`, ends with an HTTP 200 smoke test).
 ```bash

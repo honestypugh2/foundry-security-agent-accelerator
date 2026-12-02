@@ -21,12 +21,12 @@ class DemoFolderLayoutTest(unittest.TestCase):
         self.assertIn('pythonpath = ["src"]', py)
         self.assertIn('packages = ["src/mccp"]', py)
 
-    def test_readme_unzips_into_new_demos_folder(self):
+    def test_readme_does_not_extract_over_the_clone(self):
         text = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("git checkout -b feature/multicloud-control-plane", text)
-        self.assertIn("mkdir -p demos/mccp-multicloud-control-plane", text)
-        self.assertRegex(text, r"unzip -o .*mccp-multicloud-control-plane-addon\.zip.*\n\s*-d demos/mccp-multicloud-control-plane")
         commands = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+        self.assertNotIn("unzip -o", commands)
+        self.assertNotIn("apply_update.py", commands)
+        self.assertNotIn("git checkout -b", commands)
         self.assertNotIn("/tmp", commands)
 
     def test_nothing_written_outside_the_demo_folder(self):

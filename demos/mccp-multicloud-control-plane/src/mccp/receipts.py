@@ -8,7 +8,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from mccp.models import Receipt
 
@@ -23,7 +23,10 @@ def utc_now_iso() -> str:
 def redact(data: Any) -> Any:
     """Remove secrets from request/response dicts before they are written to disk."""
     if isinstance(data, dict):
-        return {k: ("***REDACTED***" if k.lower() in _SECRET_KEYS else redact(v)) for k, v in data.items()}
+        return {
+            k: ("***REDACTED***" if k.lower() in _SECRET_KEYS else redact(v))
+            for k, v in cast(dict[str, Any], data).items()
+        }
     if isinstance(data, list):
         return [redact(v) for v in data]
     return data

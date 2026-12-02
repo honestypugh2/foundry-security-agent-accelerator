@@ -205,3 +205,60 @@ tests/mccp/test_registry.py
 * **Stand-alone project:** `pyproject.toml` (own `.venv`; extras `azure`, `aws`, `okta`, `notebooks`; dev group `pytest`), `Makefile` (`make demo|test|whatif|deploy|clean`), `.gitignore` (`.env`, `.env.mccp.azure`, `artifacts/`, `.venv/`) and `.env.example`. Replaces `MERGE.md`, `Makefile.mccp`, `pyproject.mccp.toml` and `.env.example.mccp`, so the base repo's `pyproject.toml`, `uv.lock`, `Makefile` and `.env.example` are untouched.
 * **Paths:** `.env` and `.env.mccp.azure` are loaded from the demo folder whatever the working directory. `deploy.sh` writes `.env.mccp.azure` and `artifacts/mccp/smoke-response.json` inside the demo folder (it used `/tmp` for the smoke-test response before).
 * **Tests:** new `tests/mccp/test_demo_layout.py` (5 tests); 58 pass. Rehearsed the README steps in a scratch git repo: branch, `mkdir -p demos/...`, `unzip -d`, demo, tests, deploy-script syntax check; `git status` shows only `demos/mccp-multicloud-control-plane/`.
+
+## Dec 2 2026: integrated refresh and verified local results
+
+The replacement `mccp-dec02-update` package was inspected as reference. Its updater
+was not executed, and existing files were patched selectively rather than replaced.
+Existing inventory-notebook edits were preserved. No update archive is required
+to use this checkout. Earlier build results above describe their original runs,
+not new evidence of live validation.
+
+### Changes integrated
+
+* Root Ruff excludes only `demos/mccp-multicloud-control-plane`, not all demos.
+  The root public-source scanner still scans the demo. Only the two verified
+  built-in role IDs were added to its existing allowlist; synthetic Entra fixture
+  IDs were changed to non-UUID placeholders instead of exempting identity values.
+* `register-external` produces registration request plans for the AWS Bedrock,
+  AgentCore and Snowflake fixture agents. It records `ExternalAgentDefinition`
+  and matching `otel_agent_id` / `gen_ai.agent.id` values in DRY_RUN receipts.
+  It reads fixture inventory without cloud calls, including in Azure mode.
+* Intentional difference from the supplied update: live registration is disabled.
+  Azure-mode `--authorize` fails explicitly before inventory reads or receipt
+  writes. A flag alone does not satisfy this repository's policy and exact,
+  expiring, independent approval requirements. Local mode always remains DRY_RUN.
+* HTTP 429 responses carrying `x-ms-budget-cause` are classified as
+  `budget_blocked`, suppress Retry-After, and show a do-not-retry explanation.
+  Ordinary throttles and non-429 response retry hints retain their behavior.
+* Setup documentation no longer instructs extracting an archive over the clone.
+  Demo documentation links were checked. The optional CI helper previews by
+  default, requires `--apply` to write, preserves unrelated settings, and refuses
+  conflicting configuration. Use Python 3.12 for the helper and validation;
+  it uses the standard-library `tomllib` module.
+
+### Validation executed in this checkout
+
+| Check | Result |
+|---|---|
+| Standalone demo suite, using the existing root Python 3.12 environment from the demo directory: `../../.venv/bin/python -m pytest -q` | **71 passed**, including external-agent boundaries, budget-block handling, fixture IDs and CI-helper preview/idempotency |
+| Frozen dependency setup: `UV_OFFLINE=1 uv sync --frozen --all-extras --dev --python 3.12` | Passed using cached dependencies |
+| Full root validation: `AZURE_BICEP_CHECK_VERSION=false AZURE_CORE_COLLECT_TELEMETRY=false UV_OFFLINE=1 UV_FROZEN=1 make validate` | Passed: lint, format, type checks, **225 root tests**, **96.50% coverage**, **92 security/evaluation tests**, evaluation gates, local demo, root Bicep compilation, public scan and guarded root notebook validation |
+| Standalone demo and `register-external --format json`, with temporary artifact storage | Passed; registration returned exactly three DRY_RUN plans with matching target/correlation IDs |
+| Local Markdown links in demo README, command reference and design/runbook documents | Passed |
+| Pylance syntax checks for the three new Python files | No syntax errors |
+
+The first full validation attempt timed out in the root Bicep test. An isolated
+retry and then the entire validation passed with Bicep version checking and Azure
+CLI telemetry disabled for those processes only; no persistent cloud or CLI
+configuration was changed.
+
+### Not established by these checks
+
+No Azure deployment, external-agent registration, live budget enforcement,
+identity change or permission change was performed. Root Bicep compilation is
+not compilation or deployment of the standalone demo's infrastructure.
+Root notebook validation does not execute this demo's six notebooks.
+Product release status, live SDK compatibility, App Insights connectivity,
+top-level `invoke_agent` correlation and service-side permissions remain
+**VALIDATE**. This refresh does not establish those facts or an invoice cap.

@@ -39,7 +39,7 @@ uv run pytest -q                                         # or: python3 -m unitte
 | `approve --user U --approver X [--authorize]` | Approval for more: adds the user to the `quota-tier2-users` named value |
 | `register-external [--agent A] [--authorize]` | Fixture-based DRY_RUN plans for AWS / Snowflake external-agent registration; no cloud calls. Azure-mode `--authorize` is rejected |
 | `policy-map` | Checks that every APIM XML element has a simulator function |
-| `lightning {preflight,allow,kill,block,prove,reset,run,measure,capture,portal}` | Five-stage gateway-only talk; [operator guide](../docs/mccp/Lightning_Talk.md). Live mutations require explicit authorization, exact demo-group confirmation and the APIM lightning tag |
+| `lightning {preflight,allow,kill,block,prove,reset,run,measure,capture,portal}` | Five-stage gateway-only talk. Live mutations require explicit authorization, exact demo-group confirmation and the APIM lightning tag |
 
 Common flags: `--mode local|azure`, `--format text|json`, `--no-color`, `--color`.
 Without `--authorize`, existing mutation commands write **DRY_RUN** receipts and change nothing.

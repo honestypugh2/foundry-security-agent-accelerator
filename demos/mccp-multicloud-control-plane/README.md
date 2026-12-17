@@ -101,7 +101,7 @@ After changing rehearsal settings, start again with ALLOW or use a fresh
 | `tests/mccp/` | Tests |
 | `infra/mccp/` | Bicep (`main.bicep`, `main.bicepparam`, 6 modules), gateway policy, KQL, `deploy.sh` |
 | `notebooks/mccp/` | Six walkthrough notebooks; pick this folder's `.venv` as the kernel |
-| `docs/mccp/` | Published architecture and lightning guide; local-only operator guides |
+| `docs/mccp/` | Published architecture; local-only operator guides |
 | `data/mccp/` | Synthetic agents, budgets, ILLUSTRATIVE prices, usage fixture |
 | `otel/`, `datadog/` | OpenTelemetry Collector config, Datadog monitor and webhook payload |
 | `mccp/README.md` | Command reference |
@@ -111,7 +111,6 @@ After changing rehearsal settings, start again with ALLOW or use a fresh
 ## Documentation and repository hygiene
 
 * [Architecture](docs/mccp/Architecture.md): control planes, flows and diagrams.
-* [Lightning Talk](docs/mccp/Lightning_Talk.md): guarded gateway rehearsal and evidence limits.
 
 The operator's `Azure_Live_Demo.md`, `Demo_Runbook.md` and
 `Lightning_Portal_Tour.md` guides under `docs/mccp/` are local-only and ignored;

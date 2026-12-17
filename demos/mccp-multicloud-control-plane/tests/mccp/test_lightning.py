@@ -2,7 +2,6 @@
 
 import io
 import json
-import re
 import socket
 from dataclasses import replace
 from pathlib import Path
@@ -13,7 +12,7 @@ import pytest
 from mccp import lightning
 from mccp import killswitch
 from mccp.cli import build_parser, main
-from mccp.config import REPO_ROOT, Settings
+from mccp.config import Settings
 from mccp.gateway import parse_response
 from mccp.report import Console
 
@@ -123,20 +122,6 @@ def test_local_sequence_schema_and_same_request(settings, monkeypatch):
         assert receipt["enforcement_point"] == "apim-named-value"
         assert receipt["detail"]["requested_by"] == REQUESTER
         assert {"previous", "new", "http_status"} <= receipt["detail"].keys()
-
-
-def test_local_text_matches_brief_and_counter_survives_processes(settings):
-    brief = (REPO_ROOT / "docs/mccp/Lightning_Talk.md").read_text()
-    section = brief.split("## LOCAL · Simulated", 1)[1].split("## LIVE · Azure", 1)[0]
-    expected = re.findall(r"```text\n(.*?)\n```", section, re.S)
-    assert len(expected) == 5
-    for stage, contract in zip(lightning.STAGES, expected):
-        run = demo(settings, stage, "--authorize")
-        actual = run.text(run.execute(stage))
-        if stage == "allow":
-            actual = re.sub(r"tokens_consumed=\d+", "tokens_consumed=<n>", actual)
-        actual = re.sub(r"receipt=.+", "receipt=artifacts/mccp/receipts/<n>-kill-apim-named-value-contoso-claims-triage.json", actual)
-        assert actual == contract
 
 
 def test_capture_has_five_plain_text_and_json_stages(settings):

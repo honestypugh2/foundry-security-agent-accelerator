@@ -1,9 +1,12 @@
 import unittest
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
-from _mccp_helpers import REPO
+from _mccp_helpers import REPO, cleanup, make_settings
 
 from mccp.finops import (PriceTable, SpendLine, UsageRecord, budget_status, evaluate, forecast, limits_for, load_budgets, load_usage,
-                         recommend)
+                         query_log_analytics, recommend)
 from mccp.registry import FixtureAdapter
 
 DATA = REPO / "data" / "mccp"
@@ -62,6 +65,29 @@ class FinopsTests(unittest.TestCase):
     def test_unknown_model_is_an_error(self):
         with self.assertRaises(KeyError):
             self.prices.cost("not-a-model", 1, 1)
+
+    def test_log_analytics_uses_utc_datetime_month_window(self):
+        settings = make_settings("azure")
+        self.addCleanup(cleanup, settings)
+        settings.log_analytics_workspace_id = "test-workspace"
+        client = Mock()
+        client.query_workspace.return_value = SimpleNamespace(tables=[])
+        modules = {
+            "azure.identity": SimpleNamespace(DefaultAzureCredential=Mock()),
+            "azure.monitor.query": SimpleNamespace(LogsQueryClient=Mock(return_value=client)),
+        }
+        for year, month, day, end_year, end_month in (
+            (2026, 1, 31, 2026, 2),
+            (2026, 12, 31, 2027, 1),
+        ):
+            with self.subTest(month=month), patch.dict("sys.modules", modules), patch("mccp.finops.datetime") as clock:
+                clock.now.return_value = datetime(year, month, day, 15, 30, tzinfo=timezone.utc)
+                self.assertEqual(query_log_analytics(settings), [])
+                clock.now.assert_called_once_with(timezone.utc)
+                self.assertEqual(client.query_workspace.call_args.kwargs["timespan"], (
+                    datetime(year, month, 1, tzinfo=timezone.utc),
+                    datetime(end_year, end_month, 1, tzinfo=timezone.utc),
+                ))
 
     def test_usage_record_total(self):
         r = UsageRecord("2026-11-01", "a", "u", "cc", "azure", "foundry", "gpt-4.1", 10, 5)

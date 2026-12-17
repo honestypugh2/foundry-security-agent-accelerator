@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from importlib import import_module
 from pathlib import Path
-from typing import Any, Iterable, Protocol
+from typing import Any, Iterable, Literal, Protocol, cast, overload
 
 from mccp.config import Settings
 from mccp.models import CLOUDS, PLATFORMS, AgentRecord
@@ -27,10 +28,26 @@ except ImportError:  # pragma: no cover - depends on environment
     AIProjectClient = None  # type: ignore[assignment,misc]
     DefaultAzureCredential = None  # type: ignore[assignment,misc]
 
+class _BedrockClient(Protocol):
+    def list_agents(self, **kwargs: Any) -> dict[str, Any]: ...
+
+
+class _AgentCoreClient(Protocol):
+    def list_agent_runtimes(self) -> dict[str, Any]: ...
+
+
+class _Boto3(Protocol):
+    @overload
+    def client(self, service_name: Literal["bedrock-agent"], *, region_name: str) -> _BedrockClient: ...
+
+    @overload
+    def client(self, service_name: Literal["bedrock-agentcore-control"], *, region_name: str) -> _AgentCoreClient: ...
+
+
 try:  # optional: AWS extra
-    import boto3  # type: ignore
+    boto3 = cast(_Boto3, import_module("boto3"))
 except ImportError:  # pragma: no cover
-    boto3 = None  # type: ignore[assignment]
+    boto3 = None
 
 
 class AdapterUnavailable(RuntimeError):
@@ -51,7 +68,7 @@ class FixtureAdapter:
 
     def list_agents(self) -> list[AgentRecord]:
         data = json.loads(self.path.read_text(encoding="utf-8"))
-        agents = []
+        agents: list[AgentRecord] = []
         for row in data["agents"]:
             rec = AgentRecord.from_dict(row)
             rec.sources = ["fixture"]
@@ -75,7 +92,7 @@ class FoundryAdapter:
         client = AIProjectClient(endpoint=self.settings.foundry_project_endpoint, credential=DefaultAzureCredential())
         # VALIDATE: azure-ai-projects 2.x exposes agents.list(); 1.0.x exposes agents.list_agents().
         lister = getattr(client.agents, "list", None) or getattr(client.agents, "list_agents")
-        out = []
+        out: list[AgentRecord] = []
         for item in lister():
             native_id = str(getattr(item, "id", "") or getattr(item, "name", ""))
             name = str(getattr(item, "name", "") or native_id)

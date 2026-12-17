@@ -14,7 +14,7 @@ import calendar
 import json
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Literal
 
@@ -63,9 +63,9 @@ class PriceTable:
         return (input_tokens * p["input_per_1m"] + output_tokens * p["output_per_1m"]) / 1_000_000
 
     def blended_per_1m(self, model: str | None = None, input_share: float | None = None) -> float:
-        model = model or self.data.get("reference_model_for_user_quota", "gpt-4.1")
+        reference_model: str = model or self.data.get("reference_model_for_user_quota", "gpt-4.1")
         share = self.data.get("reference_input_share", 0.7) if input_share is None else input_share
-        p = self.models[model]
+        p = self.models[reference_model]
         return share * p["input_per_1m"] + (1 - share) * p["output_per_1m"]
 
     def usd_to_tokens(self, usd: float, model: str | None = None) -> int:
@@ -75,7 +75,7 @@ class PriceTable:
 
 
 def load_usage(path: Path) -> list[UsageRecord]:
-    out = []
+    out: list[UsageRecord] = []
     for line in Path(path).read_text(encoding="utf-8").splitlines():
         if line.strip():
             row = json.loads(line)
@@ -89,7 +89,7 @@ def load_budgets(path: Path | None = None) -> dict[str, Any]:
 
 def records_from_metrics(metrics: Iterable[dict[str, Any]], agents: dict[str, AgentRecord], day: str) -> list[UsageRecord]:
     """Turn llm-emit-token-metric records (simulated or from App Insights) into usage records."""
-    out = []
+    out: list[UsageRecord] = []
     for m in metrics:
         d = m["dimensions"]
         agent = agents.get(d["agent-id"])
@@ -177,7 +177,7 @@ class BudgetView:
 
 def evaluate(records: list[UsageRecord], prices: PriceTable, limits: dict[str, float], scope: Scope, as_of: str) -> list[BudgetView]:
     lines = spend_by(records, prices, scope)
-    views = []
+    views: list[BudgetView] = []
     for key in sorted(set(limits) | set(lines)):
         line = lines.get(key, SpendLine(key))
         linear, burn, spike = forecast(line, as_of)
@@ -248,7 +248,7 @@ def datadog_webhook_payload(view: BudgetView) -> dict[str, Any]:
 
 
 def query_log_analytics(settings: Settings, kql_path: Path | None = None) -> list[UsageRecord]:
-    """Azure mode: run spend_month_to_date.kql and return usage rows (model resolved via inventory later)."""
+    """Query the UTC month-to-date window; resolve each usage row's model via inventory later."""
     try:
         from azure.identity import DefaultAzureCredential  # type: ignore
         from azure.monitor.query import LogsQueryClient  # type: ignore
@@ -257,7 +257,7 @@ def query_log_analytics(settings: Settings, kql_path: Path | None = None) -> lis
     if not settings.log_analytics_workspace_id:
         raise RuntimeError("LOG_ANALYTICS_WORKSPACE_ID is not set")
     kql = Path(kql_path or REPO_ROOT / "infra" / "mccp" / "kql" / "spend_month_to_date.kql").read_text(encoding="utf-8")
-    today = date.today()
+    today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     start = today.replace(day=1)
     client = LogsQueryClient(DefaultAzureCredential())
     result = client.query_workspace(settings.log_analytics_workspace_id, kql, timespan=(start, today + timedelta(days=1)))

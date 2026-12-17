@@ -7,7 +7,7 @@ Every call carries x-agent-id, x-cloud, x-cost-center and an Okta (or Entra) bea
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 from mccp.config import Settings
 from mccp.models import AgentRecord
@@ -38,7 +38,7 @@ class CallResult:
     budget_cause: str = ""
     error: str = ""
     decided_by: str = ""
-    body: dict[str, Any] = field(default_factory=dict)
+    body: dict[str, Any] = field(default_factory=dict[str, Any])
     simulated: bool = True
     decision: str = ""
     enforced_at: str = ""
@@ -57,10 +57,11 @@ def _int(headers: dict[str, str], name: str) -> int | None:
 
 
 def parse_response(status: int, headers: dict[str, str], body: Any, agent_id: str, user_id: str, simulated: bool, decided_by: str = "") -> CallResult:
-    body = body if isinstance(body, dict) else {"raw": body}
+    body = cast(dict[str, Any], body) if isinstance(body, dict) else {"raw": body}
     err = body.get("error", "")
     if isinstance(err, dict):  # OpenAI-style {"error": {"code": ...}}
-        err = err.get("code") or err.get("message", "")
+        error = cast(dict[str, Any], err)
+        err = error.get("code") or error.get("message", "")
     # Budget decisions are not transient throttles, even when Retry-After is present.
     budget_cause = {k.lower(): v for k, v in headers.items()}.get("x-ms-budget-cause", "")
     outcome = "budget_blocked" if status == 429 and budget_cause else OUTCOMES.get(status, "error")

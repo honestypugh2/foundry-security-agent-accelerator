@@ -32,7 +32,7 @@ import base64
 import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable
+from typing import Any, Callable, cast
 
 # (xml tag or marker, python function) — test_policy_sim asserts every tag exists in the XML.
 XML_ELEMENT_MAP: list[tuple[str, str]] = [
@@ -117,8 +117,8 @@ class GatewayRequest:
 class GatewayResponse:
     status: int
     reason: str
-    headers: dict[str, str] = field(default_factory=dict)
-    body: dict[str, Any] = field(default_factory=dict)
+    headers: dict[str, str] = field(default_factory=dict[str, str])
+    body: dict[str, Any] = field(default_factory=dict[str, Any])
     decided_by: str = ""
     agent_id: str = ""
     user_id: str = ""
@@ -324,7 +324,7 @@ class PolicySimulator:
             fail("malformed token")
             return
         aud = claims.get("aud")
-        audiences = aud if isinstance(aud, list) else [aud]
+        audiences = cast(list[object], aud) if isinstance(aud, list) else [aud]
         if claims.get("iss") != self.config.okta_issuer:
             fail("issuer mismatch")
         if self.config.okta_audience not in audiences:

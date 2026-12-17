@@ -21,7 +21,8 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass
-from typing import Any, Protocol
+from importlib import import_module
+from typing import Any, Protocol, cast
 
 from mccp.config import Settings
 from mccp.models import AgentRecord, KillOrder, Receipt
@@ -62,7 +63,7 @@ def read_named_value(settings: Settings, name: str, token: str) -> tuple[int, st
     url = (f"{ARM}{settings.apim_resource_id}/namedValues/{name}/listValue"
            f"?api-version={settings.apim_api_version}")
     status, _, body = http_json("POST", url, {"Authorization": f"Bearer {token}"})
-    value = body.get("value", EMPTY_LIST_SENTINEL) if isinstance(body, dict) else EMPTY_LIST_SENTINEL
+    value = cast(dict[str, object], body).get("value", EMPTY_LIST_SENTINEL) if isinstance(body, dict) else EMPTY_LIST_SENTINEL
     return status, str(value or EMPTY_LIST_SENTINEL)
 
 
@@ -115,7 +116,7 @@ class ApimNamedValueAdapter:
         req = named_value_request(ctx.settings, nv, new_value)
         if ctx.named_value_etag:
             req["headers"] = {"If-Match": ctx.named_value_etag}
-        detail = {"named_value": nv, "previous": current if current is not None else "(read at apply time)", "new": new_value}
+        detail: dict[str, str | int] = {"named_value": nv, "previous": current if current is not None else "(read at apply time)", "new": new_value}
         if not ctx.authorize:
             return [ctx.receipt(action=action, enforcement_point=self.name, target=order.target, status="DRY_RUN", request=req, detail=detail)]
         if ctx.settings.is_local:
@@ -187,7 +188,7 @@ class ServiceNowAdapter:
 
     def apply(self, order: KillOrder, agent: AgentRecord | None, ctx: Context) -> list[Receipt]:
         client = ServiceNowClient(ctx.settings, ctx.writer, ctx.timestamp)
-        out = []
+        out: list[Receipt] = []
         if order.scope == "agent":
             out.append(client.set_status(order.target, "active" if order.revive else "killed", authorize=ctx.authorize))
         if not order.revive:
@@ -256,7 +257,7 @@ class AwsIamDenyAdapter:
         if not ctx.authorize or ctx.settings.is_local:
             return [ctx.receipt(action=action, enforcement_point=self.name, target=order.target, status="DRY_RUN", request=req)]
         try:
-            import boto3  # type: ignore
+            boto3 = import_module("boto3")
         except ImportError:
             return [ctx.receipt(action=action, enforcement_point=self.name, target=order.target, status="SKIPPED", request=req,
                                 detail={"reason": "pip install boto3 (optional extra 'aws')"})]
@@ -327,5 +328,5 @@ def approve_quota_increase(settings: Settings, writer: ReceiptWriter, user_id: s
     if status < 300:
         req = named_value_request(settings, name, csv_add(current_value, user_id))
         base["request"] = req
-    status, _, body = http_json("PUT", req["url"], {"Authorization": f"Bearer {token}"}, req["body"])
+    status, _, _ = http_json("PUT", req["url"], {"Authorization": f"Bearer {token}"}, req["body"])
     return writer.write(Receipt(status="APPLIED" if status < 300 else "FAILED", detail={**detail, "http_status": status}, **base))  # type: ignore[arg-type]

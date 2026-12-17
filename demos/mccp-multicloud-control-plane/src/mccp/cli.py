@@ -6,6 +6,7 @@ import argparse
 import json
 import sys
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -289,7 +290,7 @@ def build_parser() -> argparse.ArgumentParser:
         s.add_argument("--authorize", action="store_true", help="apply changes (otherwise DRY_RUN receipts)")
         if not revive:
             s.add_argument("--hard", action="store_true", help="also suspend the agent's APIM subscription")
-        s.set_defaults(func=lambda a, st, c, _r=revive: _kill_or_revive(a, st, c, _r))
+        s.set_defaults(func=partial(_kill_or_revive, revive=revive))
     s = sub.add_parser("approve", parents=[common], help="approve a monthly quota increase for a user")
     s.add_argument("--user", required=True)
     s.add_argument("--approver", required=True)

@@ -123,7 +123,9 @@ def run_demo(settings: Settings, console: Console | None = None) -> dict[str, An
     # ── Scene 2 ────────────────────────────────────────────────────────────────────────────
     c.scene(2, "One inventory: every agent, every cloud", "single source of truth, merged from platform adapters")
     as_of = date.fromisoformat(settings.demo_date)
-    rows, styles, overdue = [], [], []
+    rows: list[list[str]] = []
+    styles: list[tuple[str, ...]] = []
+    overdue: list[str] = []
     for a in rt.agents:
         age = (as_of - date.fromisoformat(a.last_access_review)).days if a.last_access_review else 999
         review = f"{age}d ago" + (" ⚠" if age > ACCESS_REVIEW_MAX_DAYS else "")

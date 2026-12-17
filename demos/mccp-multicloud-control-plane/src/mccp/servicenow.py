@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import base64
 import urllib.parse
-from typing import Any
+from typing import Any, cast
 
 from mccp.config import Settings
 from mccp.models import AgentRecord, Receipt
@@ -55,7 +55,7 @@ class ServiceNowClient:
     # ── registry upsert ───────────────────────────────────────────────────────────────────
     def upsert_agents(self, agents: list[AgentRecord], authorize: bool = False) -> list[Receipt]:
         table = self.settings.servicenow_table
-        receipts = []
+        receipts: list[Receipt] = []
         for row in servicenow_payloads(agents):
             query = urllib.parse.quote(f"u_agent_id={row['u_agent_id']}")
             request = {"lookup": f"GET {self._url(f'/api/now/table/{table}?sysparm_query={query}&sysparm_limit=1')}",
@@ -66,7 +66,7 @@ class ServiceNowClient:
             status, _, found = http_json("GET", self._url(f"/api/now/table/{table}?sysparm_query={query}&sysparm_limit=1"), self._headers())
             if status >= 400:
                 raise HttpError(status, str(found))
-            results = (found or {}).get("result", [])
+            results = cast(dict[str, Any], found or {}).get("result", [])
             if results:
                 sys_id = results[0]["sys_id"]
                 status, _, body = http_json("PATCH", self._url(f"/api/now/table/{table}/{sys_id}"), self._headers(), row)
@@ -74,7 +74,7 @@ class ServiceNowClient:
                 status, _, body = http_json("POST", self._url(f"/api/now/table/{table}"), self._headers(), row)
             ok = status < 300
             receipts.append(self._receipt("registry_upsert", row["u_agent_id"], "APPLIED" if ok else "FAILED", request,
-                                          {"http_status": status, "sys_id": (body or {}).get("result", {}).get("sys_id", "") if ok else ""}))
+                                          {"http_status": status, "sys_id": cast(dict[str, Any], body or {}).get("result", {}).get("sys_id", "") if ok else ""}))
         return receipts
 
     def set_status(self, agent_id: str, status: str, authorize: bool = False) -> Receipt:
@@ -86,7 +86,7 @@ class ServiceNowClient:
         if not self._live(authorize):
             return self._receipt("registry_status", agent_id, "DRY_RUN", request)
         status_code, _, found = http_json("GET", self._url(f"/api/now/table/{table}?sysparm_query={query}&sysparm_limit=1"), self._headers())
-        results = (found or {}).get("result", []) if status_code < 300 else []
+        results: list[dict[str, Any]] = cast(dict[str, Any], found or {}).get("result", []) if status_code < 300 else []
         if not results:
             return self._receipt("registry_status", agent_id, "FAILED", request, {"http_status": status_code, "error": "CI not found"})
         status_code, _, _ = http_json("PATCH", self._url(f"/api/now/table/{table}/{results[0]['sys_id']}"), self._headers(), row)
@@ -107,5 +107,5 @@ class ServiceNowClient:
         if not self._live(authorize):
             return self._receipt("incident_open", agent_id, "DRY_RUN", request)
         status, _, resp = http_json("POST", self._url("/api/now/table/incident"), self._headers(), body)
-        number = (resp or {}).get("result", {}).get("number", "") if status < 300 else ""
+        number = cast(dict[str, Any], resp or {}).get("result", {}).get("number", "") if status < 300 else ""
         return self._receipt("incident_open", agent_id, "APPLIED" if status < 300 else "FAILED", request, {"http_status": status, "number": number})

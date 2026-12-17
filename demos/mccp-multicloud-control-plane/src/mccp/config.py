@@ -44,6 +44,7 @@ class Settings:
     apim_api_version: str = "2024-05-01"
     # Microsoft Foundry
     foundry_project_endpoint: str = ""
+    foundry_account_resource_id: str = ""
     foundry_model_deployment: str = "policy-model"
     foundry_openai_api_version: str = "2025-04-01-preview"
     reasoning_effort: str = "minimal"  # gpt-5 family; set MCCP_REASONING_EFFORT= (empty) for non-reasoning models
@@ -76,6 +77,10 @@ class Settings:
     data_dir: Path = field(default_factory=lambda: REPO_ROOT / "data" / "mccp")
     artifacts_dir: Path = field(default_factory=lambda: REPO_ROOT / "artifacts" / "mccp")
     demo_date: str = DEFAULT_DEMO_DATE
+    lightning_agent: str = ""
+    lightning_user: str = ""
+    lightning_requester: str = ""
+    lightning_prompt: str = ""
 
     @property
     def receipts_dir(self) -> Path:
@@ -104,6 +109,7 @@ class Settings:
             apim_subscription_key=_env("APIM_SUBSCRIPTION_KEY"),
             apim_api_version=_env("APIM_ARM_API_VERSION", "2024-05-01"),
             foundry_project_endpoint=_env("FOUNDRY_PROJECT_ENDPOINT"),
+            foundry_account_resource_id=_env("FOUNDRY_ACCOUNT_RESOURCE_ID").rstrip("/"),
             foundry_model_deployment=_env("FOUNDRY_MODEL_DEPLOYMENT", "policy-model"),
             foundry_openai_api_version=_env("FOUNDRY_OPENAI_API_VERSION", "2025-04-01-preview"),
             reasoning_effort=os.environ.get("MCCP_REASONING_EFFORT", "minimal").strip(),
@@ -130,6 +136,10 @@ class Settings:
             data_dir=data_dir,
             artifacts_dir=Path(_env("MCCP_ARTIFACTS_DIR") or REPO_ROOT / "artifacts" / "mccp"),
             demo_date=_env("MCCP_DEMO_DATE", DEFAULT_DEMO_DATE),
+            lightning_agent=_env("MCCP_LIGHTNING_AGENT"),
+            lightning_user=_env("MCCP_LIGHTNING_USER"),
+            lightning_requester=_env("MCCP_LIGHTNING_REQUESTER"),
+            lightning_prompt=_env("MCCP_LIGHTNING_PROMPT"),
         )
 
     def missing(self, *names: str) -> list[str]:

@@ -39,9 +39,12 @@ uv run pytest -q                                         # or: python3 -m unitte
 | `approve --user U --approver X [--authorize]` | Approval for more: adds the user to the `quota-tier2-users` named value |
 | `register-external [--agent A] [--authorize]` | Fixture-based DRY_RUN plans for AWS / Snowflake external-agent registration; no cloud calls. Azure-mode `--authorize` is rejected |
 | `policy-map` | Checks that every APIM XML element has a simulator function |
+| `lightning {preflight,allow,kill,block,prove,reset,run,measure,capture,portal}` | Five-stage gateway-only talk; [operator guide](../docs/mccp/Lightning_Talk.md). Live mutations require explicit authorization, exact demo-group confirmation and the APIM lightning tag |
 
 Common flags: `--mode local|azure`, `--format text|json`, `--no-color`, `--color`.
-Without `--authorize`, every mutation writes a **DRY_RUN** receipt and changes nothing.
+Without `--authorize`, existing mutation commands write **DRY_RUN** receipts and change nothing.
+Lightning standalone kill/reset instead refuse; its local run/capture authorizes only
+the simulated named-value adapter. Live run/capture/measure require all live guards.
 In local mode, `--authorize` changes only the simulated gateway (`artifacts/mccp/local_state.json`); Okta, ServiceNow and AWS stay DRY_RUN.
 `register-external` always remains DRY_RUN in local mode, including with `--authorize`.
 Live registration requires policy and exact, expiring, independent approval integration and is not implemented.
@@ -50,9 +53,11 @@ ordinary 429 responses retain their throttle retry hint.
 
 ## Docs
 
-* [docs/mccp/PLAN.md](../docs/mccp/PLAN.md): prerequisites, VS Code setup, Azure portal steps, run order, rollback, cost
-* [docs/mccp/ARCHITECTURE.md](../docs/mccp/ARCHITECTURE.md): planes, flows, diagrams
-* [docs/mccp/DEMO_RUNBOOK.md](../docs/mccp/DEMO_RUNBOOK.md): minute-by-minute demo script
+* [Deployment](../infra/mccp/README.md): infrastructure prerequisites and deployment
+* [Architecture](../docs/mccp/Architecture.md): planes, flows, diagrams
+
+The minute-by-minute `Demo_Runbook.md`, `Azure_Live_Demo.md` operations guide and
+`Lightning_Portal_Tour.md` are local-only operator references, not published files.
 * [infra/mccp/README.md](../infra/mccp/README.md): deploy, what-if, cleanup
 * [README.md](../README.md): run the integrated demo from the existing branch; no update archive required
 

@@ -53,6 +53,7 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"
 include = ["src"]
+extraPaths = ["src", "demos/mccp-multicloud-control-plane/src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

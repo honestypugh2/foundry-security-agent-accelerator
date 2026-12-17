@@ -17,6 +17,7 @@ param tpmPerAgent int
 param monthlyTokenQuotaPerAgent int
 param monthlyTokenQuotaPerUser int
 param monthlyTokenQuotaPerUserTier2 int
+param demoTag string = 'lightning'
 
 @description('Agents that get their own subscription (example two). Names match apim_subscription_id in data/mccp/agents.json.')
 param agentSubscriptions array = [
@@ -27,6 +28,9 @@ param agentSubscriptions array = [
 resource apim 'Microsoft.ApiManagement/service@2024-05-01' = {
   name: apimName
   location: location
+  tags: {
+    'mccp-demo': demoTag
+  }
   sku: {
     name: sku
     capacity: 1
@@ -166,13 +170,44 @@ resource apiDiagnostics 'Microsoft.ApiManagement/service/apis/diagnostics@2024-0
   }
 }
 
+// Application Insights diagnostics do not configure Azure Monitor gateway-log sampling.
+resource monitorLogger 'Microsoft.ApiManagement/service/loggers@2024-05-01' = {
+  parent: apim
+  name: 'azuremonitor'
+  properties: {
+    loggerType: 'azureMonitor'
+  }
+}
+
+resource monitorApiDiagnostics 'Microsoft.ApiManagement/service/apis/diagnostics@2024-05-01' = {
+  parent: api
+  name: 'azuremonitor'
+  properties: {
+    loggerId: monitorLogger.id
+    alwaysLog: 'allErrors'
+    logClientIp: false
+    sampling: {
+      samplingType: 'fixed'
+      percentage: 100
+    }
+    frontend: {
+      request: { body: { bytes: 0 }, headers: [] }
+      response: { body: { bytes: 0 }, headers: [] }
+    }
+    backend: {
+      request: { body: { bytes: 0 }, headers: [] }
+      response: { body: { bytes: 0 }, headers: [] }
+    }
+  }
+}
+
 resource apimDiag 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
   name: 'to-log-analytics'
   scope: apim
   properties: {
     workspaceId: logAnalyticsId
     logAnalyticsDestinationType: 'Dedicated'
-    logs: [ { categoryGroup: 'allLogs', enabled: true } ]
+    logs: [ { category: 'GatewayLogs', enabled: true } ]
     metrics: [ { category: 'AllMetrics', enabled: true } ]
   }
 }

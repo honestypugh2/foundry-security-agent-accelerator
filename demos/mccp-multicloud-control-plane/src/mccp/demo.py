@@ -251,7 +251,7 @@ def run_demo(settings: Settings, console: Console | None = None) -> dict[str, An
     c.say(f"Receipts written: {len(writer.receipts)} → {shown_dir}/")
     c.say(f"Token metric records (llm-emit-token-metric, SIMULATED): {len(sim.metrics)} · OTel spans: {len(rt.telemetry.spans)}")
     c.note("SIMULATED: gateway decisions, tokens, spend. DRY_RUN: ServiceNow, Okta, AWS IAM. Nothing left this machine.")
-    c.print("  Next: `--mode azure` with --authorize after deploying infra/mccp (see docs/mccp/PLAN.md).", "bold")
+    c.print("  Next: `--mode azure` with --authorize after deploying infra/mccp (see docs/mccp/Azure_Live_Demo.md).", "bold")
 
     return {
         "mode": "local",

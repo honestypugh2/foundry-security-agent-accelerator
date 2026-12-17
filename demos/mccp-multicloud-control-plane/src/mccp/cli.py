@@ -31,7 +31,7 @@ def _state_path(settings: Settings) -> Path:
     return settings.artifacts_dir / "local_state.json"
 
 
-def _local_runtime(settings: Settings) -> LocalRuntime:
+def local_runtime(settings: Settings) -> LocalRuntime:
     rt = build_local_runtime(settings)
     path = _state_path(settings)
     if path.is_file():
@@ -39,23 +39,25 @@ def _local_runtime(settings: Settings) -> LocalRuntime:
         for name, value in data.get("named_values", {}).items():
             rt.simulator.named_values.set(name, value)
         rt.simulator.suspended_subscriptions = set(data.get("suspended_subscriptions", []))
+        rt.simulator.backend_calls = int(data.get("backend_calls", 0))
         for a in rt.agents:
             a.status = data.get("agent_status", {}).get(a.agent_id, a.status)
     return rt
 
 
-def _save_local(rt: LocalRuntime) -> None:
+def save_local(rt: LocalRuntime) -> None:
     path = _state_path(rt.settings)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({
         "simulated": True,
+        "backend_calls": rt.simulator.backend_calls,
         "named_values": rt.simulator.named_values.as_dict(),
         "suspended_subscriptions": sorted(rt.simulator.suspended_subscriptions),
         "agent_status": {a.agent_id: a.status for a in rt.agents},
     }, indent=2) + "\n", encoding="utf-8")
 
 
-def _writer(settings: Settings) -> ReceiptWriter:
+def receipt_writer(settings: Settings) -> ReceiptWriter:
     w = ReceiptWriter(settings.receipts_dir)
     if settings.receipts_dir.is_dir():
         w.seq = len(list(settings.receipts_dir.glob("*.json")))
@@ -103,7 +105,7 @@ def cmd_inventory(args: argparse.Namespace, settings: Settings, c: Console) -> i
 
 def cmd_sync(args: argparse.Namespace, settings: Settings, c: Console) -> int:
     agents, _ = build_inventory(settings)
-    receipts = ServiceNowClient(settings, _writer(settings)).upsert_agents(agents, authorize=args.authorize)
+    receipts = ServiceNowClient(settings, receipt_writer(settings)).upsert_agents(agents, authorize=args.authorize)
     if args.format == "json":
         emit_json({"payloads": servicenow_payloads(agents), "receipts": [r.path for r in receipts]})
     else:
@@ -121,7 +123,7 @@ def cmd_register_external(args: argparse.Namespace, settings: Settings, c: Conso
     chosen = [find(agents, args.agent)] if args.agent else candidates(agents)
     if not chosen:
         raise RuntimeError("No supported external agents found in the fixture inventory")
-    writer = _writer(settings)
+    writer = receipt_writer(settings)
     receipts = [register_external(settings, writer, agent, authorize=args.authorize) for agent in chosen]
     if args.format == "json":
         emit_json([{"target": r.target, "status": r.status, "request": r.request, "detail": r.detail} for r in receipts])
@@ -134,7 +136,7 @@ def cmd_register_external(args: argparse.Namespace, settings: Settings, c: Conso
 
 def cmd_call(args: argparse.Namespace, settings: Settings, c: Console) -> int:
     if settings.is_local:
-        rt = _local_runtime(settings)
+        rt = local_runtime(settings)
         result = rt.call(args.agent, args.user, args.prompt, max_tokens=args.max_tokens)
     else:
         # A synthetic gateway call needs routing metadata, not discovery calls to other clouds.
@@ -194,13 +196,13 @@ def _kill_or_revive(args: argparse.Namespace, settings: Settings, c: Console, re
     if not target:
         c.deny("choose one of --agent, --user or --global")
         return 2
-    rt = _local_runtime(settings) if settings.is_local else None
+    rt = local_runtime(settings) if settings.is_local else None
     agents = rt.agents if rt else build_inventory(settings)[0]
     order = KillOrder(scope=scope, target=target, reason=args.reason, requested_by=args.requested_by, revive=revive)  # type: ignore[arg-type]
-    receipts = KillSwitch(settings, _writer(settings), rt.simulator if rt else None).execute(
+    receipts = KillSwitch(settings, receipt_writer(settings), rt.simulator if rt else None).execute(
         order, agents, authorize=args.authorize, timestamp=utc_now_iso(), hard=getattr(args, "hard", False))
     if rt and args.authorize:
-        _save_local(rt)
+        save_local(rt)
     if args.format == "json":
         emit_json([json.loads(r.to_json()) | {"path": r.path} for r in receipts])
     else:
@@ -212,10 +214,10 @@ def _kill_or_revive(args: argparse.Namespace, settings: Settings, c: Console, re
 
 
 def cmd_approve(args: argparse.Namespace, settings: Settings, c: Console) -> int:
-    rt = _local_runtime(settings) if settings.is_local else None
-    receipt = approve_quota_increase(settings, _writer(settings), args.user, args.authorize, args.approver, rt.simulator if rt else None, utc_now_iso())
+    rt = local_runtime(settings) if settings.is_local else None
+    receipt = approve_quota_increase(settings, receipt_writer(settings), args.user, args.authorize, args.approver, rt.simulator if rt else None, utc_now_iso())
     if rt and args.authorize:
-        _save_local(rt)
+        save_local(rt)
     if args.format == "json":
         emit_json(json.loads(receipt.to_json()))
     else:
@@ -234,6 +236,8 @@ def cmd_policy_map(args: argparse.Namespace, settings: Settings, c: Console) -> 
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from mccp.lightning import cmd_lightning
+
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--mode", choices=["local", "azure"], default="local", help="local = offline SIMULATED (default)")
     common.add_argument("--format", choices=["text", "json"], default="text")
@@ -242,6 +246,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = argparse.ArgumentParser(prog="mccp", description="Multi-cloud AI agent control plane (Contoso Health demo)")
     sub = p.add_subparsers(dest="command", required=True)
+    lightning = sub.add_parser("lightning", help="five-stage gateway kill-switch rehearsal")
+    stages = lightning.add_subparsers(dest="stage", required=True)
+    for stage in ("preflight", "allow", "kill", "block", "prove", "reset", "run", "measure", "capture", "portal"):
+        s = stages.add_parser(stage, parents=[common])
+        s.add_argument("--agent", default="", help="override MCCP_LIGHTNING_AGENT")
+        s.add_argument("--authorize", action="store_true")
+        s.add_argument("--confirm-rg", default="")
+        s.add_argument("--step", action="store_true")
+        s.set_defaults(func=cmd_lightning)
     sub.add_parser("demo", parents=[common], help="end-to-end local story").set_defaults(func=cmd_demo)
     sub.add_parser("inventory", parents=[common], help="unified agent inventory").set_defaults(func=cmd_inventory)
     s = sub.add_parser("sync-servicenow", parents=[common], help="upsert inventory into ServiceNow")

@@ -1,0 +1,7 @@
+// VALIDATE these columns and CorrelationId mapping against the actual demo workspace.
+ApiManagementGatewayLogs
+| where TimeGenerated > ago(30m)
+| where ApiId has "ai"
+| project TimeGenerated, CorrelationId, ResponseCode, BackendResponseCode, BackendTime, TotalTime, Url
+| order by TimeGenerated desc
+| take 5

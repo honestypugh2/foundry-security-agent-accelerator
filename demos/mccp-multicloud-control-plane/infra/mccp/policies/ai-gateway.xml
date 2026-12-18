@@ -71,6 +71,10 @@
       }">
         <return-response>
           <set-status code="403" reason="Forbidden" />
+          <set-header name="x-mccp-decision" exists-action="override"><value>agent_identity_mismatch</value></set-header>
+          <set-header name="x-mccp-enforced-at" exists-action="override"><value>gateway-inbound</value></set-header>
+          <set-header name="x-mccp-policy-step" exists-action="override"><value>3</value></set-header>
+          <set-header name="x-mccp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
           <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
           <set-body>@("{\"error\":\"agent_identity_mismatch\",\"agentId\":\"" + (string)context.Variables["agentId"] + "\"}")</set-body>
         </return-response>
@@ -82,6 +86,10 @@
       <when condition="@("{{killswitch-global}}".Equals("true", StringComparison.OrdinalIgnoreCase))">
         <return-response>
           <set-status code="503" reason="Service Unavailable" />
+          <set-header name="x-mccp-decision" exists-action="override"><value>global_kill_switch</value></set-header>
+          <set-header name="x-mccp-enforced-at" exists-action="override"><value>gateway-inbound</value></set-header>
+          <set-header name="x-mccp-policy-step" exists-action="override"><value>4</value></set-header>
+          <set-header name="x-mccp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
           <set-header name="Retry-After" exists-action="override"><value>300</value></set-header>
           <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
           <set-body>{"error":"global_kill_switch","message":"All agent traffic is stopped by the Contoso Health AI control plane."}</set-body>
@@ -94,6 +102,10 @@
       <when condition="@(("," + "{{killed-agents}}".Replace(" ", "") + ",").Contains("," + (string)context.Variables["agentId"] + ","))">
         <return-response>
           <set-status code="423" reason="Locked" />
+          <set-header name="x-mccp-decision" exists-action="override"><value>agent_killed</value></set-header>
+          <set-header name="x-mccp-enforced-at" exists-action="override"><value>gateway-inbound</value></set-header>
+          <set-header name="x-mccp-policy-step" exists-action="override"><value>5</value></set-header>
+          <set-header name="x-mccp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
           <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
           <set-body>@("{\"error\":\"agent_killed\",\"agentId\":\"" + (string)context.Variables["agentId"] + "\",\"message\":\"Agent is stopped by the kill switch. Contact the agent owner.\"}")</set-body>
         </return-response>
@@ -105,6 +117,10 @@
       <when condition="@(("," + "{{killed-users}}".Replace(" ", "") + ",").Contains("," + (string)context.Variables["userId"] + ","))">
         <return-response>
           <set-status code="423" reason="Locked" />
+          <set-header name="x-mccp-decision" exists-action="override"><value>user_killed</value></set-header>
+          <set-header name="x-mccp-enforced-at" exists-action="override"><value>gateway-inbound</value></set-header>
+          <set-header name="x-mccp-policy-step" exists-action="override"><value>5b</value></set-header>
+          <set-header name="x-mccp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
           <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
           <set-body>@("{\"error\":\"user_killed\",\"userId\":\"" + (string)context.Variables["userId"] + "\",\"message\":\"Agent access for this user is stopped by the kill switch.\"}")</set-body>
         </return-response>
@@ -147,6 +163,8 @@
   </backend>
   <outbound>
     <base />
+    <set-header name="x-mccp-decision" exists-action="override"><value>allowed</value></set-header>
+    <set-header name="x-mccp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
     <set-header name="x-user-remaining-quota-tokens" exists-action="override">
       <value>@(context.Variables.ContainsKey("userRemainingQuota") ? Convert.ToString(context.Variables["userRemainingQuota"]) : "")</value>
     </set-header>

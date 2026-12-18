@@ -83,6 +83,7 @@ class Settings:
     cognitive_scope: str = _text("MCCP_COGNITIVE_SCOPE")
     portal_url: str = _text("MCCP_PORTAL_URL")
     foundry_project_endpoint: str = _text("FOUNDRY_PROJECT_ENDPOINT")
+    foundry_account_resource_id: str = _text("FOUNDRY_ACCOUNT_RESOURCE_ID")
     foundry_model_deployment: str = _text("FOUNDRY_MODEL_DEPLOYMENT")
     foundry_openai_api_version: str = _text("FOUNDRY_OPENAI_API_VERSION")
     reasoning_effort: str = _text("MCCP_REASONING_EFFORT")
@@ -122,6 +123,14 @@ class Settings:
     policy_xml: Path = _path("MCCP_POLICY_XML")
     spend_kql: Path = _path("MCCP_SPEND_KQL")
     demo_date: str = _text("MCCP_DEMO_DATE")
+    lightning_agent: str = _text("MCCP_LIGHTNING_AGENT")
+    lightning_user: str = _text("MCCP_LIGHTNING_USER")
+    lightning_requester: str = _text("MCCP_LIGHTNING_REQUESTER")
+    lightning_prompt: str = _text("MCCP_LIGHTNING_PROMPT")
+    lightning_rg: str = _text("MCCP_LIGHTNING_RG")
+    lightning_max_tokens: int = _integer("MCCP_LIGHTNING_MAX_TOKENS")
+    lightning_arm_timeout: float = _number("MCCP_LIGHTNING_ARM_TIMEOUT")
+    lightning_arm_poll_interval: float = _number("MCCP_LIGHTNING_ARM_POLL_INTERVAL")
     call_user: str = _text("MCCP_CALL_USER")
     call_prompt: str = _text("MCCP_CALL_PROMPT")
     max_tokens: int = _integer("MCCP_MAX_TOKENS")
@@ -147,7 +156,8 @@ class Settings:
         if self.mode not in ("local", "azure"):
             raise ValueError("mode must be local or azure")
         for name in (
-            "http_timeout", "chat_timeout", "cli_timeout", "max_tokens",
+            "http_timeout", "chat_timeout", "cli_timeout", "max_tokens", "lightning_max_tokens",
+            "lightning_arm_timeout", "lightning_arm_poll_interval",
             "access_review_max_days", "warn_pct", "breach_pct", "spike_factor", "throttle_forecast_pct",
             "tpm_per_agent", "agent_monthly_tokens", "user_monthly_tokens", "user_tier2_monthly_tokens",
         ):
@@ -194,7 +204,7 @@ class Settings:
             values["price_table_path"] = Path(values["data_dir"]) / defaults.price_table_path.name
         settings = replace(defaults, **values)
         for name in (
-            "apim_gateway_url", "apim_resource_id",
+            "apim_gateway_url", "apim_resource_id", "foundry_account_resource_id",
             "okta_org_url", "okta_issuer", "servicenow_instance_url", "arm_endpoint", "portal_url",
         ):
             setattr(settings, name, getattr(settings, name).rstrip("/"))

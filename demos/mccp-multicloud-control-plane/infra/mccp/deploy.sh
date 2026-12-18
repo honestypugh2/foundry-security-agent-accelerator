@@ -177,7 +177,7 @@ Next:
   1. Portal → Application Insights $(val APPLICATIONINSIGHTS_NAME): inspect actual gateway telemetry.
   2. PYTHONPATH=src python3 -m mccp call --mode azure --agent $MCCP_SMOKE_AGENT
   3. Automatic kill execution was not deployed. Demonstrate kill/423/revive in local mode only.
-  4. Follow docs/mccp/AZURE_LIVE_DEMO.md for preflight, presentation, recovery and teardown.
+  4. Follow docs/mccp/Azure_Live_Demo.md for preflight, presentation, recovery and teardown.
   Cleanup is destructive and requires separate explicit approval of the exact group inventory.
   Paid resources continue billing until removed; there is no automatic cleanup or hard spending cap.
 NEXT

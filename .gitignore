@@ -208,3 +208,9 @@ docs/agent365/telemetry.md
 docs/agent365/prerequisites.md
 docs/agent365/troubleshooting.md
 scripts/validate_html_browser.py
+
+demos/mccp-multicloud-control-plane/docs/mccp/LIGHTNING_TALK_VSCODE_BRIEF.md
+demos/mccp-multicloud-control-plane/docs/mccp/Lightning_Talk.md
+demos/mccp-multicloud-control-plane/docs/mccp/Lightning_Portal_Tour.md
+demos/mccp-multicloud-control-plane/docs/mccp/Demo_Runbook.md
+demos/mccp-multicloud-control-plane/docs/mccp/Azure_Live_Demo.md

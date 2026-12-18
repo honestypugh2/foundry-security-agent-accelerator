@@ -42,7 +42,7 @@ class AgentRecord:
     status: str = "active"
     model: str = ""
     description: str = ""
-    sources: list[str] = field(default_factory=list)
+    sources: list[str] = field(default_factory=list[str])
     native_id: str = ""
     aws_role_name: str = ""
     apim_subscription_id: str = ""
@@ -109,8 +109,8 @@ class Receipt:
     target: str
     status: ReceiptStatus
     mode: str
-    detail: dict[str, Any] = field(default_factory=dict)
-    request: dict[str, Any] = field(default_factory=dict)
+    detail: dict[str, Any] = field(default_factory=dict[str, Any])
+    request: dict[str, Any] = field(default_factory=dict[str, Any])
     timestamp: str = ""
     path: str = ""
 

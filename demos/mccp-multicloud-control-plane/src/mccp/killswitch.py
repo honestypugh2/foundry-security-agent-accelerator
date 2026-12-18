@@ -19,8 +19,10 @@ external systems (3, 4, 6) are always DRY_RUN in local mode.
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass
-from typing import Any, Protocol
+from importlib import import_module
+from typing import Any, Protocol, cast
 
 from mccp.config import Settings
 from mccp.models import AgentRecord, KillOrder, Receipt
@@ -60,8 +62,12 @@ def read_named_value(settings: Settings, name: str, token: str) -> tuple[int, st
     url = (f"{settings.arm_endpoint}{settings.apim_resource_id}/namedValues/{name}/listValue"
            f"?api-version={settings.apim_api_version}")
     status, _, body = http_json("POST", url, {"Authorization": f"Bearer {token}"})
-    value = body.get("value", EMPTY_LIST_SENTINEL) if isinstance(body, dict) else EMPTY_LIST_SENTINEL
-    return status, str(value or EMPTY_LIST_SENTINEL)
+    if status != 200:
+        raise RuntimeError(f"cannot read named value {name}: HTTP {status}")
+    value = cast(dict[str, object], body).get("value") if isinstance(body, dict) else None
+    if not isinstance(value, str) or not value.strip():
+        raise RuntimeError(f"cannot read named value {name}: no non-empty value")
+    return status, value
 
 
 def subscription_request(settings: Settings, sid: str, state: str) -> dict[str, Any]:
@@ -82,8 +88,14 @@ class Context:
     simulator: PolicySimulator | None = None
     timestamp: str = ""
     hard: bool = False
+    named_value_etag: str = ""
+    response_monotonic: float | None = None
+    requested_by: str = ""
 
     def receipt(self, **kw: Any) -> Receipt:
+        if self.requested_by:
+            kw.setdefault("detail", {}).update(requested_by=self.requested_by)
+            kw["detail"].setdefault("http_status", None)
         return self.writer.write(Receipt(mode=self.settings.mode, timestamp=self.timestamp, **kw))
 
 
@@ -105,7 +117,9 @@ class ApimNamedValueAdapter:
         else:
             new_value = csv_remove(current or EMPTY_LIST_SENTINEL, order.target) if order.revive else csv_add(current or EMPTY_LIST_SENTINEL, order.target)
         req = named_value_request(ctx.settings, nv, new_value)
-        detail = {"named_value": nv, "previous": current if current is not None else "(read at apply time)", "new": new_value}
+        if ctx.named_value_etag:
+            req["headers"] = {"If-Match": ctx.named_value_etag}
+        detail: dict[str, str | int] = {"named_value": nv, "previous": current if current is not None else "(read at apply time)", "new": new_value}
         if not ctx.authorize:
             return [ctx.receipt(action=action, enforcement_point=self.name, target=order.target, status="DRY_RUN", request=req, detail=detail)]
         if ctx.settings.is_local:
@@ -113,7 +127,10 @@ class ApimNamedValueAdapter:
             ctx.simulator.named_values.set(nv, new_value)
             return [ctx.receipt(action=action, enforcement_point=self.name, target=order.target, status="SIMULATED", request=req, detail=detail)]
         token = azure_token()
-        status, _, body = http_json("PUT", req["url"], {"Authorization": f"Bearer {token}"}, req["body"])
+        status, _, body = http_json(
+            "PUT", req["url"], {"Authorization": f"Bearer {token}", **req.get("headers", {})}, req["body"],
+        )
+        ctx.response_monotonic = time.monotonic()
         detail.update(http_status=status, note="202 = accepted; gateway picks up the new value shortly (VALIDATE propagation time)")
         return [ctx.receipt(action=action, enforcement_point=self.name, target=order.target,
                             status="APPLIED" if status < 300 else "FAILED", request=req, detail={**detail, "response": body if status >= 300 else ""})]
@@ -174,7 +191,7 @@ class ServiceNowAdapter:
 
     def apply(self, order: KillOrder, agent: AgentRecord | None, ctx: Context) -> list[Receipt]:
         client = ServiceNowClient(ctx.settings, ctx.writer, ctx.timestamp)
-        out = []
+        out: list[Receipt] = []
         if order.scope == "agent":
             out.append(client.set_status(order.target, "active" if order.revive else "killed", authorize=ctx.authorize))
         if not order.revive:
@@ -243,7 +260,7 @@ class AwsIamDenyAdapter:
         if not ctx.authorize or ctx.settings.is_local:
             return [ctx.receipt(action=action, enforcement_point=self.name, target=order.target, status="DRY_RUN", request=req)]
         try:
-            import boto3  # type: ignore
+            boto3 = import_module("boto3")
         except ImportError:
             return [ctx.receipt(action=action, enforcement_point=self.name, target=order.target, status="SKIPPED", request=req,
                                 detail={"reason": "pip install boto3 (optional extra 'aws')"})]
@@ -314,5 +331,5 @@ def approve_quota_increase(settings: Settings, writer: ReceiptWriter, user_id: s
     if status < 300:
         req = named_value_request(settings, name, csv_add(current_value, user_id))
         base["request"] = req
-    status, _, body = http_json("PUT", req["url"], {"Authorization": f"Bearer {token}"}, req["body"])
+    status, _, _ = http_json("PUT", req["url"], {"Authorization": f"Bearer {token}"}, req["body"])
     return writer.write(Receipt(status="APPLIED" if status < 300 else "FAILED", detail={**detail, "http_status": status}, **base))  # type: ignore[arg-type]

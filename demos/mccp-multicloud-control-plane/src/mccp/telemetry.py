@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Iterator
+from typing import Any, Generator
 
 from mccp import __version__
 from mccp.config import Settings
@@ -58,13 +58,13 @@ def resource_attributes(cloud: str = "azure", settings: Settings | None = None) 
 class LocalTelemetry:
     """Stdlib recorder that mimics a console span exporter (SIMULATED)."""
 
-    spans: list[dict[str, Any]] = field(default_factory=list)
-    metrics: list[dict[str, Any]] = field(default_factory=list)
+    spans: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+    metrics: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     exporters: tuple[str, ...] = ("console (SIMULATED)",)
     settings: Settings = field(default_factory=Settings)
 
     @contextmanager
-    def span(self, name: str, attributes: dict[str, Any], cloud: str = "azure") -> Iterator[dict[str, Any]]:
+    def span(self, name: str, attributes: dict[str, Any], cloud: str = "azure") -> Generator[dict[str, Any], None, None]:
         record = {"name": name, "kind": "CLIENT", "resource": resource_attributes(cloud, self.settings), "attributes": dict(attributes)}
         yield record
         self.spans.append(record)
@@ -94,7 +94,7 @@ class OTelTelemetry:
 
         resource = Resource.create(resource_attributes(cloud, settings))
         tracer_provider = TracerProvider(resource=resource)
-        readers = []
+        readers: list[PeriodicExportingMetricReader] = []
         self.exporters: list[str] = []
         if settings.applicationinsights_connection_string:
             from azure.monitor.opentelemetry.exporter import AzureMonitorMetricExporter, AzureMonitorTraceExporter  # type: ignore
@@ -123,7 +123,7 @@ class OTelTelemetry:
         self.histogram = meter.create_histogram("gen_ai.client.token.usage", unit="{token}", description="Tokens used per GenAI call")
 
     @contextmanager
-    def span(self, name: str, attributes: dict[str, Any], cloud: str = "azure") -> Iterator[Any]:
+    def span(self, name: str, attributes: dict[str, Any], cloud: str = "azure") -> Generator[Any, None, None]:
         with self.tracer.start_as_current_span(name, attributes=attributes) as span:
             yield span
 

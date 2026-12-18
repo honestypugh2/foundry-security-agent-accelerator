@@ -32,7 +32,7 @@ import base64
 import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable
+from typing import Any, Callable, cast
 
 from mccp.config import Settings
 
@@ -53,6 +53,10 @@ XML_ELEMENT_MAP: list[tuple[str, str]] = [
     ("<set-backend-service", "_call_backend"),
     ('<set-header name="x-user-remaining-quota-tokens"', "_outbound_headers"),
     ("<on-error>", "handle"),
+    ('<set-header name="x-mccp-decision"', "handle"),
+    ('<set-header name="x-mccp-enforced-at"', "handle"),
+    ('<set-header name="x-mccp-policy-step"', "handle"),
+    ('<set-header name="x-mccp-request-id"', "handle"),
 ]
 
 # Local stand-in for the subscription a request authenticates with (Ocp-Apim-Subscription-Key in azure mode).
@@ -115,8 +119,8 @@ class GatewayRequest:
 class GatewayResponse:
     status: int
     reason: str
-    headers: dict[str, str] = field(default_factory=dict)
-    body: dict[str, Any] = field(default_factory=dict)
+    headers: dict[str, str] = field(default_factory=dict[str, str])
+    body: dict[str, Any] = field(default_factory=dict[str, Any])
     decided_by: str = ""
     agent_id: str = ""
     user_id: str = ""
@@ -227,6 +231,7 @@ class PolicySimulator:
         self.quota_counters: dict[tuple[str, str], int] = {}
         self.metrics: list[dict[str, Any]] = []
         self.call_log: list[GatewayResponse] = []
+        self.backend_calls = 0
         # APIM subscriptions in state "suspended" (set by killswitch ApimSubscriptionAdapter).
         self.suspended_subscriptions: set[str] = set()
 
@@ -252,6 +257,22 @@ class PolicySimulator:
             response = _json_response(500, "Internal Server Error", {"error": "gateway_error", "reason": str(exc)}, "on-error")
         response.agent_id = ctx.get("agentId", "")
         response.user_id = ctx.get("userId", "")
+        evidence = {
+            "choose:identity-mismatch": ("agent_identity_mismatch", "3"),
+            "choose:killswitch-global": ("global_kill_switch", "4"),
+            "choose:killed-agents": ("agent_killed", "5"),
+            "choose:killed-users": ("user_killed", "5b"),
+        }.get(response.decided_by)
+        if evidence:
+            response.headers.update({
+                "x-mccp-decision": evidence[0],
+                "x-mccp-enforced-at": "gateway-inbound",
+                "x-mccp-policy-step": evidence[1],
+            })
+        elif response.decided_by == "backend:foundry-openai":
+            response.headers["x-mccp-decision"] = "allowed"
+        if evidence or response.decided_by == "backend:foundry-openai":
+            response.headers["x-mccp-request-id"] = f"SIMULATED-request-{len(self.call_log) + 1}"
         self.call_log.append(response)
         return response
 
@@ -269,6 +290,7 @@ class PolicySimulator:
             "quota_counters": {f"{k}|{m}": v for (k, m), v in sorted(self.quota_counters.items())},
             "suspended_subscriptions": sorted(self.suspended_subscriptions),
             "now": self.clock.now.isoformat(),
+            "backend_calls": self.backend_calls,
         }
 
     def load_snapshot(self, data: dict[str, Any]) -> None:
@@ -278,6 +300,7 @@ class PolicySimulator:
             counter, _, month = key.rpartition("|")
             self.quota_counters[(counter, month)] = int(value)
         self.suspended_subscriptions = set(data.get("suspended_subscriptions", []))
+        self.backend_calls = int(data.get("backend_calls", 0))
 
     # ── 0 built-in subscription check (runs before the policy pipeline) ───────────────────
     def _check_subscription(self, ctx: dict[str, Any]) -> None:
@@ -303,7 +326,7 @@ class PolicySimulator:
             fail("malformed token")
             return
         aud = claims.get("aud")
-        audiences = aud if isinstance(aud, list) else [aud]
+        audiences = cast(list[object], aud) if isinstance(aud, list) else [aud]
         if claims.get("iss") != self.config.okta_issuer:
             fail("issuer mismatch")
         if self.config.okta_audience not in audiences:
@@ -402,6 +425,7 @@ class PolicySimulator:
 
     # ── 9 authentication-managed-identity + set-backend-service ───────────────────────────
     def _call_backend(self, ctx: dict[str, Any]) -> GatewayResponse:
+        self.backend_calls += 1
         payload, completion = self.backend(ctx["request"].body, ctx["promptTokens"])
         for key_name in ("agentMinuteKey", "agentMonthKey"):
             counters = self.minute_counters if key_name == "agentMinuteKey" else self.quota_counters

@@ -109,6 +109,20 @@ class DemoFolderLayoutTest(unittest.TestCase):
             text = p.read_text(encoding="utf-8")
             self.assertNotRegex(text, r"cp -r \$ADDON|MERGE\.md|Makefile\.mccp|pyproject\.mccp", str(p))
 
+    def test_published_document_links_resolve(self):
+        documents = [
+            ROOT / "README.md",
+            ROOT / "mccp/README.md",
+            ROOT / "infra/mccp/README.md",
+            *ROOT.glob("docs/mccp/[A-Z][a-z]*.md"),
+        ]
+        for document in documents:
+            for target in re.findall(r"\[[^\]]+\]\(([^)]+)\)", document.read_text(encoding="utf-8")):
+                if "://" in target or target.startswith("#"):
+                    continue
+                with self.subTest(document=document.name, target=target):
+                    self.assertTrue((document.parent / target.split("#", 1)[0]).is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

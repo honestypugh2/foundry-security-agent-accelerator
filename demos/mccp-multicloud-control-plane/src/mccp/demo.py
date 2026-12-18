@@ -125,7 +125,9 @@ def run_demo(settings: Settings, console: Console | None = None) -> dict[str, An
     # ── Scene 2 ────────────────────────────────────────────────────────────────────────────
     c.scene(2, "One inventory: every agent, every cloud", "single source of truth, merged from platform adapters")
     as_of = date.fromisoformat(settings.demo_date)
-    rows, styles, overdue = [], [], []
+    rows: list[list[str]] = []
+    styles: list[tuple[str, ...]] = []
+    overdue: list[str] = []
     for a in rt.agents:
         age = (as_of - date.fromisoformat(a.last_access_review)).days if a.last_access_review else 999
         review = f"{age}d ago" + (" ⚠" if age > settings.access_review_max_days else "")
@@ -253,7 +255,7 @@ def run_demo(settings: Settings, console: Console | None = None) -> dict[str, An
     c.say(f"Receipts written: {len(writer.receipts)} → {shown_dir}/")
     c.say(f"Token metric records (llm-emit-token-metric, SIMULATED): {len(sim.metrics)} · OTel spans: {len(rt.telemetry.spans)}")
     c.note("SIMULATED: gateway decisions, tokens, spend. DRY_RUN: ServiceNow, Okta, AWS IAM. Nothing left this machine.")
-    c.print("  Next: `--mode azure` with --authorize after deploying infra/mccp (see docs/mccp/PLAN.md).", "bold")
+    c.print("  Next: `--mode azure` with --authorize after deploying infra/mccp (see docs/mccp/Azure_Live_Demo.md).", "bold")
 
     return {
         "mode": "local",

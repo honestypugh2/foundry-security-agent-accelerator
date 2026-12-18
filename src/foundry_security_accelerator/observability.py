@@ -66,6 +66,8 @@ class RunTracing:
     def __init__(
         self, path: Path, *, settings: Settings | None = None, correlation_id: str = ""
     ) -> None:
+        runtime = settings if settings is not None else Settings.local()
+        self.flush_timeout = runtime.telemetry_flush_ms
         path.parent.mkdir(parents=True, exist_ok=True)
         self.file: TextIO = path.open("x", encoding="utf-8")
         self.provider = TracerProvider(
@@ -96,8 +98,8 @@ class RunTracing:
                     connection_string=settings.monitor_connection_string.get_secret_value(),
                     tracer_provider=self.provider,
                     disable_offline_storage=True,
-                    timeout=10,
-                    read_timeout=10,
+                    timeout=settings.telemetry_timeout,
+                    read_timeout=settings.telemetry_timeout,
                     retry_total=0,
                 )
             )
@@ -107,24 +109,24 @@ class RunTracing:
             self.delivery = DeliveryExporter(
                 OTLPSpanExporter(
                     endpoint=settings.otlp_endpoint,
-                    timeout=10,
+                    timeout=settings.telemetry_timeout,
                 )
             )
         if self.delivery is not None:
             self.provider.add_span_processor(
                 BatchSpanProcessor(
                     self.delivery,
-                    max_queue_size=256,
-                    max_export_batch_size=64,
-                    schedule_delay_millis=1000,
-                    export_timeout_millis=10000,
+                    max_queue_size=runtime.telemetry_queue_size,
+                    max_export_batch_size=runtime.telemetry_batch_size,
+                    schedule_delay_millis=runtime.telemetry_schedule_ms,
+                    export_timeout_millis=runtime.telemetry_export_ms,
                 )
             )
         self.tracer: Tracer = self.provider.get_tracer("foundry-security-accelerator", "0.1.0")
 
     def close(self) -> None:
         try:
-            if not self.provider.force_flush(timeout_millis=15000):
+            if not self.provider.force_flush(timeout_millis=self.flush_timeout):
                 raise RuntimeError("Telemetry flush did not complete")
         finally:
             self.provider.shutdown()
@@ -165,7 +167,7 @@ def query_azure_traces(
     kql = (
         "union isfuzzy=true AppDependencies, AppRequests "
         f"| where tostring(Properties['correlation.id']) == '{correlation}' "
-        "| project TimeGenerated, OperationId, Name, Success | take 50"
+        f"| project TimeGenerated, OperationId, Name, Success | take {settings.trace_query_limit}"
     )
     from azure.monitor.query import LogsQueryClient, LogsQueryResult
 
@@ -177,13 +179,15 @@ def query_azure_traces(
                     TenantCredential(source, settings.tenant_id),
                     endpoint=settings.logs_endpoint,
                     audience=settings.logs_endpoint,
-                    retry_total=2,
-                    connection_timeout=15,
-                    read_timeout=30,
+                    retry_total=settings.read_retries,
+                    connection_timeout=settings.connection_timeout,
+                    read_timeout=settings.read_timeout,
                 )
             )
             query = cast(WorkspaceQuery, client.query_workspace)
-        result = query(settings.logs_workspace_id, kql, timespan=timedelta(hours=1))
+        result = query(
+            settings.logs_workspace_id, kql, timespan=timedelta(hours=settings.trace_query_hours)
+        )
     if not isinstance(result, LogsQueryResult):
         return {
             "outcome": Outcome.INSUFFICIENT_EVIDENCE.value,

@@ -23,8 +23,6 @@ from mccp import __version__
 from mccp.config import Settings
 from mccp.models import AgentRecord
 
-SERVICE_NAME = "mccp-agents"
-
 CLOUD_PROVIDER = {"azure": "azure", "aws": "aws", "saas": "saas"}  # semconv cloud.provider values: azure, aws, gcp, …
 
 
@@ -45,13 +43,14 @@ def genai_attributes(agent: AgentRecord, model: str, input_tokens: int, output_t
     return attrs
 
 
-def resource_attributes(cloud: str = "azure") -> dict[str, Any]:
+def resource_attributes(cloud: str = "azure", settings: Settings | None = None) -> dict[str, Any]:
+    settings = settings if settings is not None else Settings.from_env(dotenv=False)
     return {
-        "service.name": SERVICE_NAME,
+        "service.name": settings.service_name,
         "service.version": __version__,
         "cloud.provider": CLOUD_PROVIDER.get(cloud, cloud),
-        "deployment.environment": "demo",
-        "organization": "contoso-health",
+        "deployment.environment": settings.deployment_environment,
+        "organization": settings.organization,
     }
 
 
@@ -62,10 +61,11 @@ class LocalTelemetry:
     spans: list[dict[str, Any]] = field(default_factory=list)
     metrics: list[dict[str, Any]] = field(default_factory=list)
     exporters: tuple[str, ...] = ("console (SIMULATED)",)
+    settings: Settings = field(default_factory=Settings)
 
     @contextmanager
     def span(self, name: str, attributes: dict[str, Any], cloud: str = "azure") -> Iterator[dict[str, Any]]:
-        record = {"name": name, "kind": "CLIENT", "resource": resource_attributes(cloud), "attributes": dict(attributes)}
+        record = {"name": name, "kind": "CLIENT", "resource": resource_attributes(cloud, self.settings), "attributes": dict(attributes)}
         yield record
         self.spans.append(record)
 
@@ -92,7 +92,7 @@ class OTelTelemetry:
         except ImportError as exc:
             raise RuntimeError("pip install opentelemetry-sdk opentelemetry-exporter-otlp-proto-http azure-monitor-opentelemetry") from exc
 
-        resource = Resource.create(resource_attributes(cloud))
+        resource = Resource.create(resource_attributes(cloud, settings))
         tracer_provider = TracerProvider(resource=resource)
         readers = []
         self.exporters: list[str] = []
@@ -134,5 +134,5 @@ class OTelTelemetry:
 
 def setup_telemetry(settings: Settings, cloud: str = "azure") -> LocalTelemetry | OTelTelemetry:
     if settings.is_local:
-        return LocalTelemetry()
+        return LocalTelemetry(settings=settings)
     return OTelTelemetry(settings, cloud)

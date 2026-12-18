@@ -16,7 +16,7 @@ from foundry_security_accelerator.agent365 import (
     verify_observations,
 )
 from foundry_security_accelerator.azure_ops import az_json, infrastructure, preflight
-from foundry_security_accelerator.config import Settings
+from foundry_security_accelerator.config import Settings, local_settings
 from foundry_security_accelerator.contracts import UserRequest
 from foundry_security_accelerator.retrieval import AzureSearchRetriever, build_retriever
 from foundry_security_accelerator.security import AzureContentInspector, build_inspector
@@ -85,6 +85,50 @@ def test_cloud_settings_and_local_no_remote_provider() -> None:
         AzureSearchRetriever(local)
     with pytest.raises(ValueError):
         AzureContentInspector(local)
+
+
+def test_env_configuration_precedence_and_offline_runtime_overrides(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(Settings.model_config, "env_file", ".env")
+    (tmp_path / ".env").write_text(
+        "FSA_OUTPUT_DIR=private-output\nFSA_READ_TIMEOUT=42\nFSA_EXPORT_MONITOR=true\n"
+    )
+    monkeypatch.setenv("FSA_READ_TIMEOUT", "47")
+    settings = Settings(export_monitor=False)
+    assert settings.read_timeout == 47 and settings.output_dir == Path("private-output")
+    assert Settings(read_timeout=49, export_monitor=False).read_timeout == 49
+    local = local_settings()
+    assert local.read_timeout == 47 and local.output_dir == Path("private-output")
+    assert local.mode == "local" and not local.export_monitor and not local.otlp_endpoint
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"read_timeout": 0},
+        {"read_timeout": float("inf")},
+        {"read_retries": -1},
+        {"telemetry_queue_size": 1, "telemetry_batch_size": 2},
+    ],
+)
+def test_invalid_runtime_configuration_is_rejected(values: dict[str, object]) -> None:
+    with pytest.raises(ValueError):
+        Settings.model_validate(values)
+
+
+def test_configured_client_timeouts_reach_sdk() -> None:
+    settings = azure(connection_timeout=7, model_timeout=11)
+    with (
+        patch("foundry_security_accelerator.agent.AIProjectClient") as project,
+        patch("foundry_security_accelerator.agent.DefaultAzureCredential"),
+        ExitStack() as stack,
+    ):
+        FoundryAdapter(settings)._client(stack)
+    assert project.call_args.kwargs["connection_timeout"] == 7
+    assert project.call_args.kwargs["read_timeout"] == 11
 
 
 def test_new_foundry_client_uses_project_audience_not_content_safety_audience() -> None:

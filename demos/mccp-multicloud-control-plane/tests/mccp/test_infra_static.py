@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from mccp.config import _read_dotenv
+
 REPO = Path(__file__).resolve().parents[2]
 INFRA = REPO / "infra" / "mccp"
 
@@ -180,12 +182,30 @@ curl() {
         ]
         for code, body, expected_exit, attempts in cases:
             with self.subTest(code=code, body=body), tempfile.TemporaryDirectory() as d:
-                env = {**os.environ, "OUTDIR": d, "SMOKE": f"{d}/response.json",
+                env = {**os.environ, **_read_dotenv(REPO / ".env.example"),
+                       "OUTDIR": d, "SMOKE": f"{d}/response.json",
                        "TEST_CODE": code, "TEST_BODY": body,
                        "GW": "https://offline.invalid", "DEP": "test", "TOKEN": "synthetic", "KEY": "synthetic"}
                 result = subprocess.run(["bash", "-c", stubs + smoke], env=env, capture_output=True, timeout=5)
                 self.assertEqual(result.returncode, expected_exit, result.stderr.decode())
                 self.assertEqual(len((Path(d) / "calls").read_text().splitlines()), attempts)
+
+    def test_deploy_dotenv_loader_preserves_precedence_without_execution(self):
+        script = (INFRA / "deploy.sh").read_text(encoding="utf-8")
+        loader = script.split("# Load dotenv values", 1)[1]
+        loader = loader.split("# Parse command-line", 1)[0].split("\n", 1)[1]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".env.example").write_text("MCCP_MAX_TOKENS=256\nMCCP_CALL_PROMPT=default\n")
+            (root / ".env").write_text('MCCP_CALL_PROMPT="$(printf literal)"\nMCCP_MAX_TOKENS=71\n')
+            (root / ".env.mccp.azure").write_text("MCCP_MAX_TOKENS=19\n")
+            result = subprocess.run(
+                ["bash", "-c", 'set -euo pipefail\ndie() { exit 1; }\n' + loader
+                 + '\nprintf "%s\\n%s\\n" "$MCCP_MAX_TOKENS" "$MCCP_CALL_PROMPT"'],
+                env={"PATH": os.environ["PATH"], "ROOT": str(root), "MCCP_MAX_TOKENS": "23"},
+                capture_output=True, text=True, check=True, timeout=5,
+            )
+            self.assertEqual(result.stdout.splitlines(), ["23", "$(printf literal)"])
 
     def test_deploy_reads_case_insensitive_arm_output_names(self):
         script = (INFRA / "deploy.sh").read_text(encoding="utf-8")

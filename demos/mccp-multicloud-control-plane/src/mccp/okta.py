@@ -108,7 +108,7 @@ class OktaClient:
     # ── lifecycle (identity kill switch) ──────────────────────────────────────────────────
     def set_app_lifecycle(self, agent: AgentRecord, activate: bool, authorize: bool = False) -> Receipt:
         action = "activate" if activate else "deactivate"
-        org = self.settings.okta_org_url or "https://contoso-health.okta.example"
+        org = self.settings.okta_org_url or self.settings.okta_dry_run_url
         url = f"{org}/api/v1/apps/{agent.okta_app_id}/lifecycle/{action}"
         request = {"method": "POST", "url": url, "headers": {"Authorization": "SSWS ***"}}
         if not agent.okta_app_id:

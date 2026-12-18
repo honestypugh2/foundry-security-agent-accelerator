@@ -337,7 +337,7 @@ def run_question(
                     )
                     verify_definition(agent.definition, settings)
                     client = stack.enter_context(
-                        project.get_openai_client(max_retries=0, timeout=60)
+                        project.get_openai_client(max_retries=0, timeout=settings.model_timeout)
                     )
                     reference = {
                         "agent_reference": {

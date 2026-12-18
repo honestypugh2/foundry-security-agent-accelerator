@@ -35,6 +35,9 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/mccp"]
 
+[tool.hatch.build.targets.wheel.force-include]
+".env.example" = "mccp/.env.example"
+
 [tool.pytest.ini_options]
 testpaths = ["tests/mccp"]
 pythonpath = ["src"]

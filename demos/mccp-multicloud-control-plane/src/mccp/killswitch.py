@@ -29,7 +29,6 @@ from mccp.policy_sim import PolicySimulator
 from mccp.receipts import ReceiptWriter, azure_token, http_json
 from mccp.servicenow import ServiceNowClient
 
-ARM = "https://management.azure.com"
 NAMED_VALUE_BY_SCOPE = {"agent": "killed-agents", "user": "killed-users", "global": "killswitch-global"}
 EMPTY_LIST_SENTINEL = "none"  # APIM named values "may not be empty" (ARM reference)
 
@@ -49,7 +48,7 @@ def csv_remove(current: str, item: str) -> str:
 def named_value_request(settings: Settings, name: str, value: str) -> dict[str, Any]:
     return {
         "method": "PUT",
-        "url": f"{ARM}{settings.apim_resource_id or '/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.ApiManagement/service/<apim>'}"
+        "url": f"{settings.arm_endpoint}{settings.apim_resource_id or '/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.ApiManagement/service/<apim>'}"
                f"/namedValues/{name}?api-version={settings.apim_api_version}",
         "body": {"properties": {"displayName": name, "value": value, "secret": False}},
     }
@@ -58,7 +57,7 @@ def named_value_request(settings: Settings, name: str, value: str) -> dict[str, 
 def read_named_value(settings: Settings, name: str, token: str) -> tuple[int, str]:
     """Current value of an APIM named value. A GET does not return the value (ARM reference: "This property will
     not be filled on 'GET' operations"), so read it with POST .../namedValues/{name}/listValue -> {"value": "..."}."""
-    url = (f"{ARM}{settings.apim_resource_id}/namedValues/{name}/listValue"
+    url = (f"{settings.arm_endpoint}{settings.apim_resource_id}/namedValues/{name}/listValue"
            f"?api-version={settings.apim_api_version}")
     status, _, body = http_json("POST", url, {"Authorization": f"Bearer {token}"})
     value = body.get("value", EMPTY_LIST_SENTINEL) if isinstance(body, dict) else EMPTY_LIST_SENTINEL
@@ -68,7 +67,7 @@ def read_named_value(settings: Settings, name: str, token: str) -> tuple[int, st
 def subscription_request(settings: Settings, sid: str, state: str) -> dict[str, Any]:
     return {
         "method": "PATCH",
-        "url": f"{ARM}{settings.apim_resource_id or '/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.ApiManagement/service/<apim>'}"
+        "url": f"{settings.arm_endpoint}{settings.apim_resource_id or '/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.ApiManagement/service/<apim>'}"
                f"/subscriptions/{sid}?api-version={settings.apim_api_version}",
         "headers": {"If-Match": "*"},
         "body": {"properties": {"state": state}},
@@ -219,7 +218,6 @@ class PlatformManualAdapter:
                             detail={"platform": agent.platform, "steps": steps})]
 
 
-DENY_POLICY_NAME = "mccp-killswitch-deny"
 DENY_POLICY = {
     "Version": "2012-10-17",
     "Statement": [{
@@ -239,8 +237,9 @@ class AwsIamDenyAdapter:
         if order.scope != "agent" or agent is None or agent.cloud != "aws" or not agent.aws_role_name:
             return []
         action = "revive" if order.revive else "kill"
-        req = ({"api": "iam.delete_role_policy", "RoleName": agent.aws_role_name, "PolicyName": DENY_POLICY_NAME} if order.revive else
-               {"api": "iam.put_role_policy", "RoleName": agent.aws_role_name, "PolicyName": DENY_POLICY_NAME, "PolicyDocument": DENY_POLICY})
+        policy_name = ctx.settings.aws_deny_policy_name
+        req = ({"api": "iam.delete_role_policy", "RoleName": agent.aws_role_name, "PolicyName": policy_name} if order.revive else
+               {"api": "iam.put_role_policy", "RoleName": agent.aws_role_name, "PolicyName": policy_name, "PolicyDocument": DENY_POLICY})
         if not ctx.authorize or ctx.settings.is_local:
             return [ctx.receipt(action=action, enforcement_point=self.name, target=order.target, status="DRY_RUN", request=req)]
         try:
@@ -250,9 +249,9 @@ class AwsIamDenyAdapter:
                                 detail={"reason": "pip install boto3 (optional extra 'aws')"})]
         iam = boto3.client("iam")
         if order.revive:
-            iam.delete_role_policy(RoleName=agent.aws_role_name, PolicyName=DENY_POLICY_NAME)
+            iam.delete_role_policy(RoleName=agent.aws_role_name, PolicyName=policy_name)
         else:
-            iam.put_role_policy(RoleName=agent.aws_role_name, PolicyName=DENY_POLICY_NAME, PolicyDocument=json.dumps(DENY_POLICY))
+            iam.put_role_policy(RoleName=agent.aws_role_name, PolicyName=policy_name, PolicyDocument=json.dumps(DENY_POLICY))
         return [ctx.receipt(action=action, enforcement_point=self.name, target=order.target, status="APPLIED", request=req)]
 
 

@@ -48,8 +48,8 @@ def inspect_foundry_iq(settings: Settings, *, authorized: bool = False) -> dict[
                 credential=TenantCredential(source, settings.tenant_id),
                 audience=settings.search_audience,
                 retry_total=0,
-                connection_timeout=15,
-                read_timeout=30,
+                connection_timeout=settings.connection_timeout,
+                read_timeout=settings.read_timeout,
                 logging_enable=False,
             ) as client,
         ):
@@ -259,7 +259,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not args.authorize:
         parser.error("--authorize required: two synthetic model calls and service/telemetry cost")
-    directory = Path(".fsa") / "live-validation" / str(uuid4())
+    directory = Settings.local().state_dir / "live-validation" / str(uuid4())
     # SDK diagnostics can contain endpoints. Only the structured, sanitized report is displayed.
     with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
         try:
@@ -272,6 +272,7 @@ def main(argv: list[str] | None = None) -> int:
                 ],
             }
         else:
+            directory = settings.state_dir / "live-validation" / directory.name
             if args.discover_iq:
                 report = dict(inspect_foundry_iq(settings, authorized=True))
                 report["observed_at"] = datetime.now(UTC).isoformat()

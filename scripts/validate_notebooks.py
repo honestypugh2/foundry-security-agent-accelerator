@@ -11,6 +11,8 @@ import nbformat
 from jupyter_client import KernelManager
 from nbclient import NotebookClient
 
+from foundry_security_accelerator.config import Settings
+
 ROOT = Path(__file__).resolve().parents[1]
 MODES = {
     "00_environment_setup.ipynb": "local",
@@ -115,7 +117,7 @@ def main() -> None:
                 )
                 NotebookClient(
                     notebook,
-                    timeout=120,
+                    timeout=Settings.local().notebook_timeout,
                     kernel_name="python3",
                     km=manager,
                     resources={"metadata": {"path": str(ROOT)}},

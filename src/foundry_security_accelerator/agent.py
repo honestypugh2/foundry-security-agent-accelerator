@@ -32,8 +32,8 @@ def project_client(settings: Settings, stack: ExitStack) -> AIProjectClient:
             credential=TenantCredential(credential, settings.tenant_id),
             credential_scopes=[settings.project_scope],
             retry_total=0,
-            connection_timeout=15,
-            read_timeout=60,
+            connection_timeout=settings.connection_timeout,
+            read_timeout=settings.model_timeout,
             logging_enable=False,
         )
     )
@@ -74,7 +74,9 @@ class FoundryAdapter:
                 raise PermissionError("Only a prompt agent without remote tools is permitted")
             if definition.model != self.settings.model_deployment:
                 raise PermissionError("Agent model does not match configured deployment")
-            openai = stack.enter_context(project.get_openai_client(max_retries=0, timeout=60))
+            openai = stack.enter_context(
+                project.get_openai_client(max_retries=0, timeout=self.settings.model_timeout)
+            )
             response = openai.responses.create(
                 input=prompt,
                 extra_body={

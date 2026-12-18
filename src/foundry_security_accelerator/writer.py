@@ -5,6 +5,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .approvals import ApprovalService, fingerprint
+from .config import Settings
 from .contracts import ActionProposal, ApprovalRecord, WriterReceipt
 from .policy import decide
 
@@ -24,7 +25,7 @@ class DryRunWriter:
             raise PermissionError("Policy denied action")
         self.approvals.verify(proposal, approval)
         digest = fingerprint(proposal)
-        with sqlite3.connect(self.path, timeout=10) as db:
+        with sqlite3.connect(self.path, timeout=Settings.local().sqlite_timeout) as db:
             db.execute("INSERT OR IGNORE INTO receipts VALUES (?, ?)", (digest, str(uuid4())))
             row = db.execute("SELECT id FROM receipts WHERE fingerprint = ?", (digest,)).fetchone()
         if row is None or not isinstance(row[0], str):

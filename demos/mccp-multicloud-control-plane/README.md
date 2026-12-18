@@ -39,6 +39,22 @@ writes only with `--apply`. The two root-repository fixes are already applied he
 `uv run` creates `demos/mccp-multicloud-control-plane/.venv` the first time (git-ignored). Run it from this folder, not the repo root,
 so it uses this folder's `pyproject.toml` and leaves the base repo's environment alone.
 
+All configurable script/application defaults come from [.env.example](.env.example),
+including endpoints, resource names, local paths, request limits, timeouts and
+FinOps thresholds. Copy it to this folder's ignored `.env` for overrides. Runtime
+precedence is explicit CLI input, process environment, `.env`, `.env.mccp.azure`,
+then `.env.example`. `Settings()` uses example defaults only; `Settings.from_env()`
+adds private overrides. Relative data/artifact paths resolve from this demo folder.
+Azure credentials/endpoints and remote exporters are empty by default; local mode
+remains offline. Protocol constants, bounded safety checks and synthetic scenario
+fixtures are not runtime configuration.
+
+The deployment script uses the same precedence and parses dotenv files as data,
+never as shell code. Use plain `KEY=VALUE` lines with optional surrounding quotes;
+shell substitutions and variable interpolation are not supported. NEW deployments
+use `MCCP_NEW_LOCATION`/`MCCP_NEW_PROJECT_NAME`; ATTACH uses
+`MCCP_ATTACH_PROJECT_NAME` unless `MCCP_LOCATION`/`MCCP_PROJECT_NAME` are explicit.
+
 ## Deploy to Azure (optional, from this folder)
 
 ```bash

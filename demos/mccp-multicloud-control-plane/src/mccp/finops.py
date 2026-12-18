@@ -18,13 +18,10 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Literal
 
-from mccp.config import REPO_ROOT, Settings
+from mccp.config import Settings
 from mccp.models import AgentRecord, Budget
 
 Scope = Literal["agent", "user", "cost_center"]
-WARN_PCT = 80.0
-BREACH_PCT = 100.0
-SPIKE_FACTOR = 3.0  # last-3-day average vs. earlier average that marks a runaway
 
 
 @dataclass
@@ -63,8 +60,9 @@ class PriceTable:
         return (input_tokens * p["input_per_1m"] + output_tokens * p["output_per_1m"]) / 1_000_000
 
     def blended_per_1m(self, model: str | None = None, input_share: float | None = None) -> float:
-        reference_model: str = model or self.data.get("reference_model_for_user_quota", "gpt-4.1")
-        share = self.data.get("reference_input_share", 0.7) if input_share is None else input_share
+        defaults = Settings.from_env(dotenv=False)
+        reference_model: str = model or self.data.get("reference_model_for_user_quota", defaults.reference_model)
+        share = self.data.get("reference_input_share", defaults.reference_input_share) if input_share is None else input_share
         p = self.models[reference_model]
         return share * p["input_per_1m"] + (1 - share) * p["output_per_1m"]
 
@@ -84,7 +82,7 @@ def load_usage(path: Path) -> list[UsageRecord]:
 
 
 def load_budgets(path: Path | None = None) -> dict[str, Any]:
-    return json.loads(Path(path or REPO_ROOT / "data" / "mccp" / "budgets.json").read_text(encoding="utf-8"))
+    return json.loads(Path(path or Settings.from_env(dotenv=False).data_dir / "budgets.json").read_text(encoding="utf-8"))
 
 
 def records_from_metrics(metrics: Iterable[dict[str, Any]], agents: dict[str, AgentRecord], day: str) -> list[UsageRecord]:
@@ -128,12 +126,13 @@ def month_window(as_of: str) -> tuple[int, int]:
     return max(1, d.day - 1), calendar.monthrange(d.year, d.month)[1]
 
 
-def forecast(line: SpendLine, as_of: str) -> tuple[float, float, bool]:
+def forecast(line: SpendLine, as_of: str, settings: Settings | None = None) -> tuple[float, float, bool]:
     """Return (linear forecast, burn-rate forecast, spike flag).
 
     linear = MTD / elapsed * days_in_month (the spec'd forecast)
     burn   = MTD + avg(last 3 days) * remaining days (catches runaways the linear view hides)
     """
+    settings = settings if settings is not None else Settings.from_env(dotenv=False)
     elapsed, dim = month_window(as_of)
     linear = line.spend_mtd_usd / elapsed * dim
     as_of_d = date.fromisoformat(as_of)
@@ -142,28 +141,30 @@ def forecast(line: SpendLine, as_of: str) -> tuple[float, float, bool]:
     earlier_days = [d for d in line.daily_usd if d not in last3_days and d < as_of]
     earlier = sum(line.daily_usd[d] for d in earlier_days) / max(1, len(earlier_days))
     burn = line.spend_mtd_usd + last3 * (dim - elapsed)
-    spike = earlier > 0 and last3 > SPIKE_FACTOR * earlier
+    spike = earlier > 0 and last3 > settings.spike_factor * earlier
     return linear, burn, spike
 
 
-def budget_status(pct_used: float) -> Literal["ok", "warn", "breach"]:
-    if pct_used >= BREACH_PCT:
+def budget_status(pct_used: float, settings: Settings | None = None) -> Literal["ok", "warn", "breach"]:
+    settings = settings if settings is not None else Settings.from_env(dotenv=False)
+    if pct_used >= settings.breach_pct:
         return "breach"
-    if pct_used >= WARN_PCT:
+    if pct_used >= settings.warn_pct:
         return "warn"
     return "ok"
 
 
-def recommend(scope: Scope, status: str, pct_forecast: float, spike: bool) -> str:
+def recommend(scope: Scope, status: str, pct_forecast: float, spike: bool, settings: Settings | None = None) -> str:
+    settings = settings if settings is not None else Settings.from_env(dotenv=False)
     if status == "breach":
         if spike and scope == "agent":
             return "kill"
         return "approve increase" if scope == "user" else "throttle"
     if status == "warn":
         if scope == "user":
-            return "approve increase" if pct_forecast >= 100 else "notify owner"
-        return "throttle" if spike and pct_forecast >= 150 else "notify owner"
-    return "notify owner" if pct_forecast >= 100 else "none"
+            return "approve increase" if pct_forecast >= settings.breach_pct else "notify owner"
+        return "throttle" if spike and pct_forecast >= settings.throttle_forecast_pct else "notify owner"
+    return "notify owner" if pct_forecast >= settings.breach_pct else "none"
 
 
 @dataclass
@@ -175,17 +176,19 @@ class BudgetView:
     tokens: int
 
 
-def evaluate(records: list[UsageRecord], prices: PriceTable, limits: dict[str, float], scope: Scope, as_of: str) -> list[BudgetView]:
+def evaluate(records: list[UsageRecord], prices: PriceTable, limits: dict[str, float], scope: Scope, as_of: str,
+             settings: Settings | None = None) -> list[BudgetView]:
+    settings = settings if settings is not None else Settings.from_env(dotenv=False)
     lines = spend_by(records, prices, scope)
     views: list[BudgetView] = []
     for key in sorted(set(limits) | set(lines)):
         line = lines.get(key, SpendLine(key))
-        linear, burn, spike = forecast(line, as_of)
+        linear, burn, spike = forecast(line, as_of, settings)
         fc = max(linear, burn)
         b = Budget(scope=scope, key=key, monthly_limit_usd=float(limits.get(key, 0.0)), spend_mtd_usd=round(line.spend_mtd_usd, 2),
                    forecast_usd=round(fc, 2))
-        b.status = budget_status(b.pct_used) if b.monthly_limit_usd > 0 else "ok"
-        b.recommended_action = recommend(scope, b.status, b.pct_forecast, spike) if b.monthly_limit_usd > 0 else "set a budget"
+        b.status = budget_status(b.pct_used, settings) if b.monthly_limit_usd > 0 else "ok"
+        b.recommended_action = recommend(scope, b.status, b.pct_forecast, spike, settings) if b.monthly_limit_usd > 0 else "set a budget"
         views.append(BudgetView(b, round(linear, 2), round(burn, 2), spike, line.tokens))
     return views
 
@@ -256,7 +259,7 @@ def query_log_analytics(settings: Settings, kql_path: Path | None = None) -> lis
         raise RuntimeError("pip install azure-monitor-query azure-identity") from exc
     if not settings.log_analytics_workspace_id:
         raise RuntimeError("LOG_ANALYTICS_WORKSPACE_ID is not set")
-    kql = Path(kql_path or REPO_ROOT / "infra" / "mccp" / "kql" / "spend_month_to_date.kql").read_text(encoding="utf-8")
+    kql = Path(kql_path or settings.spend_kql).read_text(encoding="utf-8")
     today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     start = today.replace(day=1)
     client = LogsQueryClient(DefaultAzureCredential())

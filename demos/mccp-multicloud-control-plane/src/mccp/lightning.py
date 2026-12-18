@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 
 from mccp.config import REPO_ROOT, Settings
 from mccp.gateway import GatewayClient, gateway_token
-from mccp.killswitch import ARM, ApimNamedValueAdapter, Context
+from mccp.killswitch import ApimNamedValueAdapter, Context
 from mccp.models import KillOrder
 from mccp.receipts import azure_token, http_json, utc_now_iso
 from mccp.registry import build_inventory, find
@@ -39,7 +39,7 @@ class GuardError(RuntimeError):
 def az_json(*arguments: str) -> Any:
     result = subprocess.run(
         ["az", *arguments, "--output", "json", "--only-show-errors"],
-        capture_output=True, text=True, timeout=60, check=False,
+        capture_output=True, text=True, timeout=Settings.from_env(dotenv=False).cli_timeout, check=False,
     )
     if result.returncode:
         raise RuntimeError(f"Azure read failed ({' '.join(arguments[:3])}): {result.stderr.strip()}")
@@ -111,7 +111,7 @@ def portal_lines(settings: Settings, tenant: str = "") -> list[str]:
     apim_parts(settings.apim_resource_id)
     if not tenant or not re.fullmatch(r"[a-zA-Z0-9-]+", tenant):
         raise GuardError("Azure account must provide a valid tenantId")
-    prefix = f"https://portal.azure.com/#@{tenant}/resource"
+    prefix = f"{settings.portal_url}/#@{tenant}/resource"
     # APIM portal menu routes differ from ARM child-resource names.
     blades = [
         ("T1 named-values  ", settings.apim_resource_id, "apim-policy-properties"),
@@ -184,7 +184,7 @@ class Lightning:
         if self.rt:
             return self.rt.simulator.named_values.get(name)
         status, _, body = http_json(
-            "POST", f"{ARM}{self.settings.apim_resource_id}/namedValues/{name}/listValue"
+            "POST", f"{self.settings.arm_endpoint}{self.settings.apim_resource_id}/namedValues/{name}/listValue"
             f"?api-version={self.settings.apim_api_version}",
             {"Authorization": f"Bearer {azure_token()}"},
         )
@@ -200,13 +200,13 @@ class Lightning:
 
     def scope_guard(self, confirm: bool = True) -> None:
         group = self.resource_group()
-        approved = os.environ.get("MCCP_LIGHTNING_RG", "rg-contoso-mccp")
+        approved = os.environ.get("MCCP_LIGHTNING_RG", self.settings.lightning_rg)
         if group != approved:
             raise GuardError("APIM resource group is not the approved lightning group")
         if confirm and self.args.confirm_rg != group:
             raise GuardError("--confirm-rg must exactly match APIM_RESOURCE_ID and the approved group")
         status, _, resource = http_json(
-            "GET", f"{ARM}{self.settings.apim_resource_id}?api-version={self.settings.apim_api_version}",
+            "GET", f"{self.settings.arm_endpoint}{self.settings.apim_resource_id}?api-version={self.settings.apim_api_version}",
             {"Authorization": f"Bearer {azure_token()}"},
         )
         if status != 200:
@@ -227,10 +227,10 @@ class Lightning:
 
     def call(self, stage: str) -> dict[str, Any]:
         if self.rt:
-            response = self.rt.call(self.agent, self.user, self.prompt, max_tokens=64)
+            response = self.rt.call(self.agent, self.user, self.prompt, max_tokens=self.settings.lightning_max_tokens)
         else:
             response = GatewayClient(self.settings).chat(
-                self.record, gateway_token(self.settings), self.prompt, user_id=self.user, max_tokens=64,
+                self.record, gateway_token(self.settings), self.prompt, user_id=self.user, max_tokens=self.settings.lightning_max_tokens,
             )
         self.details = response.body
         self.last_outcome = response.outcome
@@ -269,7 +269,7 @@ class Lightning:
                           requested_by=self.requester)
         if not self.rt:
             status, headers, _ = http_json(
-                "GET", f"{ARM}{self.settings.apim_resource_id}/namedValues/killed-agents"
+                "GET", f"{self.settings.arm_endpoint}{self.settings.apim_resource_id}/namedValues/killed-agents"
                 f"?api-version={self.settings.apim_api_version}", {"Authorization": f"Bearer {azure_token()}"},
             )
             context.named_value_etag = next((v for k, v in headers.items() if k.lower() == "etag"), "")
@@ -386,7 +386,7 @@ class Lightning:
 
     def portal_checks(self) -> None:
         status, _, _ = http_json(
-            "GET", f"{ARM}{self.settings.apim_resource_id}/namedValues/killed-agents"
+            "GET", f"{self.settings.arm_endpoint}{self.settings.apim_resource_id}/namedValues/killed-agents"
             f"?api-version={self.settings.apim_api_version}", {"Authorization": f"Bearer {azure_token()}"},
         )
         readable = status == 200

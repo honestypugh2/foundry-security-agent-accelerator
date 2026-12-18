@@ -34,6 +34,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, cast
 
+from mccp.config import Settings
+
 # (xml tag or marker, python function) — test_policy_sim asserts every tag exists in the XML.
 XML_ELEMENT_MAP: list[tuple[str, str]] = [
     ("<validate-jwt", "_validate_jwt"),
@@ -67,14 +69,14 @@ METRIC_DIMENSIONS = ("API ID", "agent-id", "user-id", "cloud", "cost-center")
 class PolicyConfig:
     """Values injected into the XML by apim.bicep (defaults == main.bicep defaults)."""
 
-    okta_issuer: str = "https://contoso-health.okta.example/oauth2/default"
-    okta_audience: str = "api://contoso-ai-gateway"
-    tpm_per_agent: int = 20_000
-    agent_monthly_token_quota: int = 100_000_000
+    okta_issuer: str = field(default_factory=lambda: Settings.from_env(dotenv=False).simulated_okta_issuer)
+    okta_audience: str = field(default_factory=lambda: Settings.from_env(dotenv=False).okta_audience)
+    tpm_per_agent: int = field(default_factory=lambda: Settings.from_env(dotenv=False).tpm_per_agent)
+    agent_monthly_token_quota: int = field(default_factory=lambda: Settings.from_env(dotenv=False).agent_monthly_tokens)
     # $40 / $80 per user per month at the reference blended price (finops.PriceTable.usd_to_tokens)
-    user_monthly_token_quota: int = 10_500_000
-    user_tier2_monthly_token_quota: int = 21_000_000
-    api_id: str = "ai"
+    user_monthly_token_quota: int = field(default_factory=lambda: Settings.from_env(dotenv=False).user_monthly_tokens)
+    user_tier2_monthly_token_quota: int = field(default_factory=lambda: Settings.from_env(dotenv=False).user_tier2_monthly_tokens)
+    api_id: str = field(default_factory=lambda: Settings.from_env(dotenv=False).apim_api_path)
     tpm_exceeded_status: int = 429
     quota_exceeded_status: int = 403  # VALIDATE: documented status for token-quota exhaustion
 

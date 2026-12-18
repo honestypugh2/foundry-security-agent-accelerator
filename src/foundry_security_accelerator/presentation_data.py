@@ -88,8 +88,8 @@ def search_client(settings: Settings, stack: ExitStack) -> SearchClient:
             credential=TenantCredential(credential, settings.tenant_id),
             audience=settings.search_audience,
             retry_total=0,
-            connection_timeout=15,
-            read_timeout=30,
+            connection_timeout=settings.connection_timeout,
+            read_timeout=settings.read_timeout,
             logging_enable=False,
         )
     )

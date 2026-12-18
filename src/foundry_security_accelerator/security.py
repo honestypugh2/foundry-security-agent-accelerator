@@ -121,9 +121,9 @@ class AzureContentInspector:
                         self.settings.content_safety_endpoint,
                         TenantCredential(credential, self.settings.tenant_id),
                         credential_scopes=[self.settings.cognitive_scope],
-                        retry_total=2,
-                        connection_timeout=15,
-                        read_timeout=30,
+                        retry_total=self.settings.read_retries,
+                        connection_timeout=self.settings.connection_timeout,
+                        read_timeout=self.settings.read_timeout,
                         logging_enable=False,
                     )
                 )

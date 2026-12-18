@@ -10,7 +10,7 @@ from typing import Protocol
 from azure.core.exceptions import AzureError
 from pydantic import TypeAdapter
 
-from .config import Settings
+from .config import Settings, local_settings
 
 
 class CommandRunner(Protocol):
@@ -22,7 +22,7 @@ def az_json(args: list[str]) -> dict[str, object]:
         ["az", *args, "--output", "json", "--only-show-errors"],
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=local_settings().cli_timeout,
         check=False,
     )
     if result.returncode:

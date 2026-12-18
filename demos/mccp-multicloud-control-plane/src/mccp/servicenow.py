@@ -33,7 +33,7 @@ class ServiceNowClient:
 
     # ── helpers ───────────────────────────────────────────────────────────────────────────
     def _url(self, path: str) -> str:
-        base = self.settings.servicenow_instance_url or "https://contoso-health.service-now.example"
+        base = self.settings.servicenow_instance_url or self.settings.servicenow_dry_run_url
         return f"{base}{path}"
 
     def _headers(self) -> dict[str, str]:
@@ -93,14 +93,14 @@ class ServiceNowClient:
         return self._receipt("registry_status", agent_id, "APPLIED" if status_code < 300 else "FAILED", request, {"http_status": status_code})
 
     # ── incident on kill ──────────────────────────────────────────────────────────────────
-    def open_incident(self, agent_id: str, reason: str, authorize: bool = False, urgency: str = "1") -> Receipt:
+    def open_incident(self, agent_id: str, reason: str, authorize: bool = False, urgency: str | None = None) -> Receipt:
         body = {
             "short_description": f"[AI control plane] Agent {agent_id} stopped by kill switch",
             "description": reason,
-            "urgency": urgency,
-            "impact": "2",
-            "category": "software",
-            "caller_id": "ai-control-plane",  # VALIDATE: use a real integration user sys_id
+            "urgency": self.settings.servicenow_urgency if urgency is None else urgency,
+            "impact": self.settings.servicenow_impact,
+            "category": self.settings.servicenow_category,
+            "caller_id": self.settings.servicenow_caller_id,  # VALIDATE: use a real integration user sys_id
             "u_agent_id": agent_id,  # VALIDATE: custom field on incident
         }
         request = {"write": f"POST {self._url('/api/now/table/incident')}", "body": body}

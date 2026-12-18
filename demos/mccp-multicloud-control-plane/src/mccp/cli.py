@@ -10,7 +10,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from mccp.config import REPO_ROOT, Settings
+from mccp.config import Settings
 from mccp.demo import LocalRuntime, build_local_runtime, run_demo
 from mccp.foundry_external import candidates, register_external
 from mccp.finops import (PriceTable, attach_models, breach_alert_payload, evaluate, limits_for, load_budgets, load_usage,
@@ -23,9 +23,6 @@ from mccp.receipts import ReceiptWriter, utc_now_iso
 from mccp.registry import build_inventory, find, servicenow_payloads
 from mccp.report import Console, emit_json, status_style
 from mccp.servicenow import ServiceNowClient
-
-POLICY_XML = REPO_ROOT / "infra" / "mccp" / "policies" / "ai-gateway.xml"
-
 
 # ── local state (so `kill` then `call` behave consistently across CLI invocations) ──────────
 def _state_path(settings: Settings) -> Path:
@@ -169,7 +166,7 @@ def cmd_spend(args: argparse.Namespace, settings: Settings, c: Console) -> int:
     records, agents, budgets = _records_and_agents(settings)
     prices = PriceTable.load(settings.price_table_path)
     as_of = settings.demo_date if settings.is_local else __import__("datetime").date.today().isoformat()
-    views = evaluate(records, prices, limits_for(args.scope, agents, budgets), args.scope, as_of)
+    views = evaluate(records, prices, limits_for(args.scope, agents, budgets), args.scope, as_of, settings)
     if args.format == "json":
         emit_json({"scope": args.scope, "as_of": as_of, "prices": prices.label, "budgets": [
             {**v.budget.__dict__, "pct_used": round(v.budget.pct_used, 1), "linear_forecast_usd": v.linear_forecast_usd,
@@ -186,7 +183,7 @@ def cmd_spend(args: argparse.Namespace, settings: Settings, c: Console) -> int:
 def cmd_alert_payload(args: argparse.Namespace, settings: Settings, c: Console) -> int:
     records, agents, budgets = _records_and_agents(settings)
     prices = PriceTable.load(settings.price_table_path)
-    views = evaluate(records, prices, limits_for("agent", agents, budgets), "agent", settings.demo_date)
+    views = evaluate(records, prices, limits_for("agent", agents, budgets), "agent", settings.demo_date, settings)
     view = next(v for v in views if v.budget.key == args.agent)
     emit_json(breach_alert_payload(view, find(agents, args.agent), settings.demo_date))
     return 0
@@ -227,7 +224,7 @@ def cmd_approve(args: argparse.Namespace, settings: Settings, c: Console) -> int
 
 
 def cmd_policy_map(args: argparse.Namespace, settings: Settings, c: Console) -> int:
-    xml = POLICY_XML.read_text(encoding="utf-8")
+    xml = settings.policy_xml.read_text(encoding="utf-8")
     rows = [[tag, fn, "found" if tag.replace("&", "&amp;") in xml or tag in xml else "MISSING"] for tag, fn in XML_ELEMENT_MAP]
     if args.format == "json":
         emit_json([{"xml": r[0], "python": r[1], "status": r[2]} for r in rows])
@@ -236,9 +233,10 @@ def cmd_policy_map(args: argparse.Namespace, settings: Settings, c: Console) -> 
     return 0 if all(r[2] == "found" for r in rows) else 1
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(defaults: Settings | None = None) -> argparse.ArgumentParser:
     from mccp.lightning import cmd_lightning
 
+    defaults = defaults if defaults is not None else Settings.from_env()
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--mode", choices=["local", "azure"], default="local", help="local = offline SIMULATED (default)")
     common.add_argument("--format", choices=["text", "json"], default="text")
@@ -263,9 +261,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_sync)
     s = sub.add_parser("call", parents=[common], help="one chat call through the AI gateway")
     s.add_argument("--agent", required=True)
-    s.add_argument("--user", default="maria.gomez@contoso-health.example")
-    s.add_argument("--prompt", default="Summarize claim CLM-0001.")
-    s.add_argument("--max-tokens", type=int, default=256)
+    s.add_argument("--user", default=defaults.call_user)
+    s.add_argument("--prompt", default=defaults.call_prompt)
+    s.add_argument("--max-tokens", type=int, default=defaults.max_tokens)
     s.add_argument("--token", default="", help="azure mode: bearer token (else Entra via az login, or Okta client credentials when MCCP_IDENTITY_PROVIDER=okta)")
     s.set_defaults(func=cmd_call)
     s = sub.add_parser("register-external", parents=[common],
@@ -277,7 +275,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--scope", choices=["agent", "user", "cost_center"], default="agent")
     s.set_defaults(func=cmd_spend)
     s = sub.add_parser("alert-payload", parents=[common], help="print the budget-breach alert payload for an agent")
-    s.add_argument("--agent", default="contoso-rev-cycle-coder")
+    s.add_argument("--agent", default=defaults.alert_agent)
     s.set_defaults(func=cmd_alert_payload)
     for name, revive in (("kill", False), ("revive", True)):
         s = sub.add_parser(name, parents=[common], help=f"{name} an agent, a user or everything")
@@ -285,8 +283,8 @@ def build_parser() -> argparse.ArgumentParser:
         g.add_argument("--agent")
         g.add_argument("--user")
         g.add_argument("--global", dest="all", action="store_true")
-        s.add_argument("--reason", default="manual kill-switch action")
-        s.add_argument("--requested-by", default="ciso-office@contoso-health.example")
+        s.add_argument("--reason", default=defaults.kill_reason)
+        s.add_argument("--requested-by", default=defaults.security_lead)
         s.add_argument("--authorize", action="store_true", help="apply changes (otherwise DRY_RUN receipts)")
         if not revive:
             s.add_argument("--hard", action="store_true", help="also suspend the agent's APIM subscription")
@@ -301,8 +299,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    settings = Settings.from_env(mode=args.mode)
+    settings = Settings.from_env()
+    args = build_parser(settings).parse_args(argv)
+    settings.mode = args.mode
     color = True if args.color else (False if args.no_color else None)
     console = Console(color=color)
     try:

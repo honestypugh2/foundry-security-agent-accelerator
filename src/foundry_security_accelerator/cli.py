@@ -51,10 +51,13 @@ def _print_demo(
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .config import Settings, local_settings
+
     args = list(argv if argv is not None else sys.argv[1:])
+    defaults = local_settings()
     global_parser = argparse.ArgumentParser(add_help=False)
     global_parser.add_argument("--mode", choices=("local", "azure"), default="local")
-    global_parser.add_argument("--state-dir", type=Path, default=Path(".fsa"))
+    global_parser.add_argument("--state-dir", type=Path, default=defaults.state_dir)
     prefix: list[str] = []
     while args and args[0] in ("--mode", "--state-dir"):
         prefix.append(args.pop(0))
@@ -77,15 +80,15 @@ def main(argv: list[str] | None = None) -> int:
     demo = commands.add_parser("demo")
     demo.add_argument("--mode", choices=("local", "azure"), default=global_args.mode)
     demo.add_argument("--demo-approval", action="store_true")
-    demo.add_argument("--output", type=Path, default=Path("artifacts"))
-    demo.add_argument("--text", default="What does synthetic equipment policy require?")
+    demo.add_argument("--output", type=Path, default=defaults.output_dir)
+    demo.add_argument("--text", default=defaults.demo_text)
     demo.add_argument("--profile", choices=("presentation", "equipment"), default="presentation")
     ask = commands.add_parser("ask")
     ask.add_argument("question")
     ask.add_argument(
         "--as", dest="role", choices=("analyst", "hr-investigator", "guest"), required=True
     )
-    ask.add_argument("--output", type=Path, default=Path("artifacts"))
+    ask.add_argument("--output", type=Path, default=defaults.output_dir)
     ask.add_argument("--profile", choices=("auto", "presentation", "equipment"), default="auto")
     for output_parser in (demo, ask):
         output_parser.add_argument(
@@ -109,9 +112,7 @@ def main(argv: list[str] | None = None) -> int:
     evaluate_parser = commands.add_parser("evaluate")
     evaluate_parser.add_argument("--mode", choices=("local", "azure"), default=global_args.mode)
     evaluate_parser.add_argument("--data", type=Path)
-    evaluate_parser.add_argument(
-        "--output", type=Path, default=Path("artifacts/foundry-evaluation")
-    )
+    evaluate_parser.add_argument("--output", type=Path, default=defaults.evaluation_output_dir)
     evaluate_parser.add_argument("--authorize", action="store_true")
     observe = commands.add_parser("observe")
     observe.add_argument("--correlation-id", required=True)
@@ -131,15 +132,11 @@ def main(argv: list[str] | None = None) -> int:
     agent = commands.add_parser("agent")
     agent.add_argument("operation", choices=("deploy", "run"))
     agent.add_argument("--authorize", action="store_true")
-    agent.add_argument("--text", default="Explain the synthetic equipment policy.")
+    agent.add_argument("--text", default=defaults.agent_text)
     commands.add_parser("evidence")
     workflow_eval = commands.add_parser("eval")
-    workflow_eval.add_argument(
-        "--dataset", type=Path, default=Path("data/evaluation/workflow.jsonl")
-    )
-    workflow_eval.add_argument(
-        "--thresholds", type=Path, default=Path("data/evaluation/thresholds.toml")
-    )
+    workflow_eval.add_argument("--dataset", type=Path, default=defaults.workflow_dataset)
+    workflow_eval.add_argument("--thresholds", type=Path, default=defaults.workflow_thresholds)
     workflow_eval.add_argument("--gate", action="store_true")
     workflow_eval.add_argument("--config", type=Path)
     lifecycle = commands.add_parser("lifecycle")
@@ -155,7 +152,7 @@ def main(argv: list[str] | None = None) -> int:
     traces.add_argument("identifier", nargs="?")
     redteam = commands.add_parser("redteam")
     redteam.add_argument("operation", choices=("reconcile",))
-    redteam.add_argument("--input", type=Path, default=Path("data/redteam/synthetic_items.json"))
+    redteam.add_argument("--input", type=Path, default=defaults.redteam_input)
     redteam.add_argument("--json", action="store_true")
     redteam.add_argument("--strict", action="store_true")
     parsed = parser.parse_args(args)
@@ -187,8 +184,6 @@ def main(argv: list[str] | None = None) -> int:
                 return int(approval_result["status"] != "DRY_RUN")
         return 0
     if command == "doctor":
-        from .config import Settings
-
         mode = cast(Literal["local", "azure"], parsed.mode)
         settings = Settings.local() if mode == "local" else Settings(mode="azure")
         _print(
@@ -384,7 +379,6 @@ def main(argv: list[str] | None = None) -> int:
         elif "--profile" in args and parsed.profile == "presentation":
             if not parsed.authorize:
                 raise PermissionError("Azure presentation requires explicit --authorize")
-            from .config import Settings
             from .presentation_live import run_question as live_question
             from .presentation_live import run_scenes as live_scenes
 
@@ -405,8 +399,6 @@ def main(argv: list[str] | None = None) -> int:
             )
             return int(live_result["status"] in {"FAIL", "DENIED", "BLOCKED"})
         model = None
-        from .config import Settings
-
         settings = Settings.local() if mode == "local" else Settings(mode=mode)
         if mode == "azure":
             from .agent import FoundryAdapter
@@ -441,7 +433,6 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if command == "evaluate":
         if parsed.mode == "azure":
-            from .config import Settings
             from .evaluation import FoundryEvaluator
 
             if parsed.data is None:
@@ -458,7 +449,6 @@ def main(argv: list[str] | None = None) -> int:
         _print(result)
         return int(result["status"] != "PASS")
     if command == "observe":
-        from .config import Settings
         from .observability import query_azure_traces
 
         observed = query_azure_traces(Settings(mode="azure"), cast(str, parsed.correlation_id))
@@ -506,7 +496,9 @@ def main(argv: list[str] | None = None) -> int:
     if command == "trace-check":
         path = cast(Path | None, parsed.trace)
         if path is None:
-            paths = sorted(Path("artifacts").glob("*.spans.jsonl"), key=lambda p: p.stat().st_mtime)
+            paths = sorted(
+                defaults.output_dir.glob("*.spans.jsonl"), key=lambda p: p.stat().st_mtime
+            )
             if not paths:
                 _print({"outcome": "INSUFFICIENT_EVIDENCE", "reason": "Run make demo-local first"})
                 return 1
@@ -525,7 +517,6 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if command == "agent":
         from .agent import FoundryAdapter
-        from .config import Settings
 
         adapter = FoundryAdapter(Settings(mode="azure"))
         if parsed.operation == "deploy":

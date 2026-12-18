@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, cast
 
+from mccp.config import Settings
 from mccp.models import Receipt
 
 _SAFE = re.compile(r"[^a-zA-Z0-9_.-]+")
@@ -62,8 +63,10 @@ class HttpError(RuntimeError):
 
 
 def http_json(method: str, url: str, headers: dict[str, str] | None = None, body: Any = None,
-              form: dict[str, str] | None = None, timeout: float = 30.0) -> tuple[int, dict[str, str], Any]:
+              form: dict[str, str] | None = None, timeout: float | None = None) -> tuple[int, dict[str, str], Any]:
     """Minimal JSON/form HTTP client on urllib (keeps local mode free of third-party deps)."""
+    if timeout is None:
+        timeout = Settings.from_env(dotenv=False).http_timeout
     hdrs = {"Accept": "application/json", **(headers or {})}
     data: bytes | None = None
     if form is not None:
@@ -89,10 +92,12 @@ def _maybe_json(raw: str) -> Any:
         return raw
 
 
-def azure_token(scope: str = "https://management.azure.com/.default") -> str:
+def azure_token(scope: str | None = None) -> str:
     """Entra token via DefaultAzureCredential (azure mode only)."""
     try:
         from azure.identity import DefaultAzureCredential  # type: ignore
     except ImportError as exc:
         raise RuntimeError("azure mode needs: pip install azure-identity") from exc
-    return DefaultAzureCredential().get_token(scope).token
+    return DefaultAzureCredential().get_token(
+        scope if scope is not None else Settings.from_env(dotenv=False).arm_scope
+    ).token

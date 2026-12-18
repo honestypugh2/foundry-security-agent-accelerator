@@ -84,9 +84,9 @@ class AzureSearchRetriever:
                         index_name=self.settings.search_index,
                         credential=TenantCredential(credential, self.settings.tenant_id),
                         audience=self.settings.search_audience,
-                        retry_total=2,
-                        connection_timeout=15,
-                        read_timeout=30,
+                        retry_total=self.settings.read_retries,
+                        connection_timeout=self.settings.connection_timeout,
+                        read_timeout=self.settings.read_timeout,
                         logging_enable=False,
                     )
                 )

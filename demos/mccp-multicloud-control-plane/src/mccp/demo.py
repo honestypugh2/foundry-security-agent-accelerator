@@ -30,10 +30,6 @@ from mccp.report import Console, status_style
 from mccp.servicenow import ServiceNowClient
 from mccp.telemetry import LocalTelemetry, genai_attributes
 
-ACCESS_REVIEW_MAX_DAYS = 90
-SECURITY_LEAD = "ciso-office@contoso-health.example"
-
-
 @dataclass
 class LocalRuntime:
     settings: Settings
@@ -49,7 +45,7 @@ class LocalRuntime:
         cfg = self.simulator.config
         return local_agent_token(agent, user, self.simulator.clock, cfg.okta_issuer, cfg.okta_audience, **extra)
 
-    def call(self, agent_id: str, user: str, prompt: str, max_tokens: int = 256, **kw: Any) -> CallResult:
+    def call(self, agent_id: str, user: str, prompt: str, max_tokens: int | None = None, **kw: Any) -> CallResult:
         agent = find(self.agents, agent_id)
         token = kw.pop("token", None) or self.token(agent, user)
         result = self.gateway.chat(agent, token, prompt, user_id=user, max_tokens=max_tokens, **kw)
@@ -69,6 +65,11 @@ def build_local_runtime(settings: Settings) -> LocalRuntime:
     budgets = load_budgets(settings.data_dir / "budgets.json")
     usage = load_usage(settings.data_dir / "usage_fixture.jsonl")
     config = PolicyConfig(
+        okta_issuer=settings.simulated_okta_issuer,
+        okta_audience=settings.okta_audience,
+        tpm_per_agent=settings.tpm_per_agent,
+        agent_monthly_token_quota=settings.agent_monthly_tokens,
+        api_id=settings.apim_api_path,
         user_monthly_token_quota=prices.usd_to_tokens(budgets["standard_user_monthly_usd"]),
         user_tier2_monthly_token_quota=prices.usd_to_tokens(budgets["tier2_user_monthly_usd"]),
     )
@@ -80,7 +81,8 @@ def build_local_runtime(settings: Settings) -> LocalRuntime:
             sim.quota_counters[(r.agent_id, month)] = sim.quota_counters.get((r.agent_id, month), 0) + r.total_tokens
             key = (f"user:{r.user_id}", month)
             sim.quota_counters[key] = sim.quota_counters.get(key, 0) + r.total_tokens
-    return LocalRuntime(settings, agents, prices, budgets, usage, sim, GatewayClient(settings, sim))
+    return LocalRuntime(settings, agents, prices, budgets, usage, sim, GatewayClient(settings, sim),
+                        LocalTelemetry(settings=settings))
 
 
 def _status_line(c: Console, label: str, r: CallResult) -> None:
@@ -128,17 +130,17 @@ def run_demo(settings: Settings, console: Console | None = None) -> dict[str, An
     overdue: list[str] = []
     for a in rt.agents:
         age = (as_of - date.fromisoformat(a.last_access_review)).days if a.last_access_review else 999
-        review = f"{age}d ago" + (" ⚠" if age > ACCESS_REVIEW_MAX_DAYS else "")
-        if age > ACCESS_REVIEW_MAX_DAYS:
+        review = f"{age}d ago" + (" ⚠" if age > settings.access_review_max_days else "")
+        if age > settings.access_review_max_days:
             overdue.append(a.agent_id)
         rows.append([a.agent_id, a.platform, a.cloud, a.owner.split("@")[0], a.okta_app_id, "yes" if a.gateway_routed else "no",
                      f"${a.monthly_budget_usd:,.0f}", review])
-        styles.append(("amber",) if age > ACCESS_REVIEW_MAX_DAYS else ())
+        styles.append(("amber",) if age > settings.access_review_max_days else ())
     c.table(["agent", "platform", "cloud", "owner", "okta app", "gateway", "budget/mo", "access review"], rows, styles)
     clouds = Counter(a.cloud for a in rt.agents)
     c.say(f"{len(rt.agents)} agents · " + " · ".join(f"{k}={v}" for k, v in sorted(clouds.items())) +
           f" · {sum(not a.gateway_routed for a in rt.agents)} SaaS agents governed via identity + registry (no gateway path)")
-    c.warn(f"Access review overdue (> {ACCESS_REVIEW_MAX_DAYS} days): {', '.join(overdue)} — agents are reviewed like teammates")
+    c.warn(f"Access review overdue (> {settings.access_review_max_days} days): {', '.join(overdue)} — agents are reviewed like teammates")
 
     # ── Scene 3 ────────────────────────────────────────────────────────────────────────────
     c.scene(3, "Sync to ServiceNow (system of record)", "Table API upsert · DRY_RUN unless --authorize in azure mode")
@@ -188,10 +190,10 @@ def run_demo(settings: Settings, console: Console | None = None) -> dict[str, An
     c.warn("Monthly per-user limit reached: the gateway now refuses j.chen's traffic until approval or month end")
 
     # ── Scene 7 ────────────────────────────────────────────────────────────────────────────
-    c.scene(7, "Spend, forecast and budget status", f"prices ILLUSTRATIVE · MTD as of {settings.demo_date} · ok <80% · warn 80-100% · breach ≥100%")
+    c.scene(7, "Spend, forecast and budget status", f"prices ILLUSTRATIVE · MTD as of {settings.demo_date} · ok <{settings.warn_pct:g}% · warn {settings.warn_pct:g}-{settings.breach_pct:g}% · breach ≥{settings.breach_pct:g}%")
     today_records = records_from_metrics(sim.metrics, {a.agent_id: a for a in rt.agents}, settings.demo_date)
     records = rt.usage + today_records
-    agent_views = evaluate(records, rt.prices, limits_for("agent", rt.agents, rt.budgets), "agent", settings.demo_date)
+    agent_views = evaluate(records, rt.prices, limits_for("agent", rt.agents, rt.budgets), "agent", settings.demo_date, settings)
     rows, styles = [], []
     for v in agent_views:
         b = v.budget
@@ -199,7 +201,7 @@ def run_demo(settings: Settings, console: Console | None = None) -> dict[str, An
                      "▲ spike" if v.spike else "", b.status, b.recommended_action])
         styles.append(status_style(b.status))
     c.table(["agent", "MTD", "budget", "used", "forecast", "trend", "status", "action"], rows, styles)
-    user_views = sorted(evaluate(records, rt.prices, limits_for("user", rt.agents, rt.budgets), "user", settings.demo_date),
+    user_views = sorted(evaluate(records, rt.prices, limits_for("user", rt.agents, rt.budgets), "user", settings.demo_date, settings),
                         key=lambda v: -v.budget.pct_used)[:3]
     rows = [[v.budget.key, f"${v.budget.spend_mtd_usd:,.2f}", f"${v.budget.monthly_limit_usd:,.0f}", f"{v.budget.pct_used:.1f}%",
              v.budget.status, v.budget.recommended_action] for v in user_views]
@@ -222,7 +224,7 @@ def run_demo(settings: Settings, console: Console | None = None) -> dict[str, An
     c.scene(9, "Kill switch: stop the runaway agent everywhere", "order: ① gateway (seconds) → ② identity → ③ record → platform steps")
     ks = KillSwitch(settings, writer, sim)
     order = KillOrder(scope="agent", target=coder.agent_id, reason="runaway spend: budget breach with 3-day spike",
-                      requested_by=SECURITY_LEAD, ticket="SIM-CHG-0001")
+                      requested_by=settings.security_lead, ticket="SIM-CHG-0001")
     kill_receipts = ks.execute(order, rt.agents, authorize=True, timestamp=ts())
     _print_receipts(c, kill_receipts)
     call("contoso-rev-cycle-coder", "p.nair@contoso-health.example", "Code encounter ENC-9001.", "rev-cycle-coder after kill (p.nair)")
@@ -230,17 +232,17 @@ def run_demo(settings: Settings, console: Console | None = None) -> dict[str, An
 
     # ── Scene 10 ───────────────────────────────────────────────────────────────────────────
     c.scene(10, "Platform-wide stop drill (global scope)", "one named value flips every agent behind the gateway to 503")
-    g = KillOrder(scope="global", target="*", reason="quarterly kill-switch drill", requested_by=SECURITY_LEAD)
+    g = KillOrder(scope="global", target="*", reason="quarterly kill-switch drill", requested_by=settings.security_lead)
     g_receipts = ks.execute(g, rt.agents, authorize=True, timestamp=ts())
     call("contoso-patient-scheduling", "r.silva@contoso-health.example", "Book follow-up.", "patient-scheduling during global stop")
-    g_receipts += ks.execute(KillOrder(scope="global", target="*", reason="drill complete", requested_by=SECURITY_LEAD, revive=True),
+    g_receipts += ks.execute(KillOrder(scope="global", target="*", reason="drill complete", requested_by=settings.security_lead, revive=True),
                              rt.agents, authorize=True, timestamp=ts())
     c.ok("Drill reverted: killswitch-global = " + sim.named_values.killswitch_global)
 
     # ── Scene 11 ───────────────────────────────────────────────────────────────────────────
     c.scene(11, "Revive after the fix", "same enforcement points, reversed")
     clock.advance(3600)
-    revive_receipts = ks.execute(KillOrder(scope="agent", target=coder.agent_id, reason="loop fixed in v1.4.2", requested_by=SECURITY_LEAD,
+    revive_receipts = ks.execute(KillOrder(scope="agent", target=coder.agent_id, reason="loop fixed in v1.4.2", requested_by=settings.security_lead,
                                            revive=True), rt.agents, authorize=True, timestamp=ts())
     _print_receipts(c, revive_receipts)
     call("contoso-rev-cycle-coder", "p.nair@contoso-health.example", "Code encounter ENC-9001.", "rev-cycle-coder after revive (p.nair)")

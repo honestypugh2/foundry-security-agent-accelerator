@@ -3,6 +3,8 @@
 import json
 import subprocess
 
+from foundry_security_accelerator.config import Settings
+
 
 def main() -> None:
     result = subprocess.run(
@@ -10,7 +12,7 @@ def main() -> None:
         capture_output=True,
         text=True,
         check=False,
-        timeout=30,
+        timeout=Settings.local().gate_timeout,
     )
     if result.returncode != 1:
         raise RuntimeError("Unsafe evidence did not produce the required gate exit")

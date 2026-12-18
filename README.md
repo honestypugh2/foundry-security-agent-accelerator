@@ -51,6 +51,16 @@ Already have the repository? Start at `uv sync`. This first doctor command is
 local/configuration-only; it does not connect to Azure or establish Azure health.
 `fsa` and `python -m fsa` use the same implementation.
 
+Runtime defaults are defined only in [.env.example](.env.example). Copy it to
+an ignored `.env` for private overrides; do not put endpoints, resource names,
+paths, timeouts or tunable thresholds in scripts. Settings precedence is explicit
+constructor/CLI input, process environment, private `.env`, then `.env.example`.
+Explicit local commands accept only local runtime overrides and never inherit
+Azure mode, credentials or remote telemetry export. Protocol constants, reviewed
+policy/approval rules and synthetic test fixtures remain in code/data files.
+The [MCCP demo](demos/mccp-multicloud-control-plane/README.md) has its own independent
+environment template.
+
 In VS Code, open the repository folder and
 [00 setup](notebooks/00_environment_setup.ipynb). Select **the repository's
 `.venv` Python interpreter** as the notebook kernel, not an unrelated global

@@ -23,6 +23,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from .audit import AuditLog, verify_audit
+from .config import Settings
 from .contracts import WriterReceipt
 from .observability import RunTracing
 from .security import inspect_content, redact
@@ -146,7 +147,7 @@ def _fingerprint(proposal: _Proposal) -> str:
 def _queue(state_dir: Path | str) -> Generator[tuple[sqlite3.Connection, bytes]]:
     """Serialize updates and keep the signing key in the same transactional local store."""
     path = _base(state_dir) / "approvals.sqlite3"
-    with sqlite3.connect(path, timeout=10) as db:
+    with sqlite3.connect(path, timeout=Settings.local().sqlite_timeout) as db:
         path.chmod(0o600)
         db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS metadata (name TEXT PRIMARY KEY, value BLOB)")

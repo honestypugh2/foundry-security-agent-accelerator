@@ -107,9 +107,11 @@ def parse_response(status: int, headers: dict[str, str], body: Any, agent_id: st
     )
 
 
-def azure_chat_body(prompt: str, max_tokens: int, reasoning_effort: str = "minimal") -> dict[str, Any]:
+def azure_chat_body(prompt: str, max_tokens: int, reasoning_effort: str | None = None) -> dict[str, Any]:
     """Request body for the live gateway. gpt-5 family (reasoning) models reject max_tokens and take
     max_completion_tokens; reasoning tokens count against it, so keep reasoning_effort low for short answers."""
+    if reasoning_effort is None:
+        reasoning_effort = Settings.from_env(dotenv=False).reasoning_effort
     body: dict[str, Any] = {"messages": [{"role": "user", "content": prompt}], "max_completion_tokens": max_tokens}
     if reasoning_effort:
         body["reasoning_effort"] = reasoning_effort
@@ -125,7 +127,7 @@ def gateway_token(settings: Settings, explicit: str = "") -> str:
         from mccp.okta import OktaClient
         return OktaClient(settings).client_credentials_token()["access_token"]
     from mccp.receipts import azure_token
-    return azure_token("https://cognitiveservices.azure.com/.default")
+    return azure_token(settings.cognitive_scope)
 
 
 class GatewayClient:
@@ -144,8 +146,10 @@ class GatewayClient:
             h["Ocp-Apim-Subscription-Key"] = self.settings.apim_subscription_key
         return h
 
-    def chat(self, agent: AgentRecord, token: str, prompt: str, user_id: str = "", max_tokens: int = 256,
+    def chat(self, agent: AgentRecord, token: str, prompt: str, user_id: str = "", max_tokens: int | None = None,
              header_overrides: dict[str, str] | None = None) -> CallResult:
+        if max_tokens is None:
+            max_tokens = self.settings.max_tokens
         deployment = self.settings.foundry_model_deployment
         body = {"model": deployment, "messages": [{"role": "user", "content": prompt}], "max_tokens": max_tokens}
         if not self.settings.is_local:
@@ -163,5 +167,5 @@ class GatewayClient:
         # Path matches infra/mccp/modules/apim.bicep: API path "ai/openai" + operation /deployments/{id}/chat/completions.
         url = (f"{self.settings.apim_gateway_url}/{self.settings.apim_api_path}/openai/deployments/{deployment}"
                f"/chat/completions?api-version={self.settings.foundry_openai_api_version}")
-        status, resp_headers, resp_body = http_json("POST", url, headers, body, timeout=60)
+        status, resp_headers, resp_body = http_json("POST", url, headers, body, timeout=self.settings.chat_timeout)
         return parse_response(status, resp_headers, resp_body, agent.agent_id, user_id, False, "apim")

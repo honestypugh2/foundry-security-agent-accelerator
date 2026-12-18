@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 
 from mccp.config import REPO_ROOT, Settings
 from mccp.gateway import GatewayClient, gateway_token
-from mccp.killswitch import ApimNamedValueAdapter, Context
+from mccp.killswitch import ApimNamedValueAdapter, Context, csv_add, csv_remove, named_value_request
 from mccp.models import KillOrder
 from mccp.receipts import azure_token, http_json, utc_now_iso
 from mccp.registry import build_inventory, find
@@ -144,14 +144,20 @@ class Lightning:
         self.directory = settings.artifacts_dir / "lightning"
         self.state_path = self.directory / "state.json"
         self.state = _read_json(self.state_path) if self.state_path.exists() else {}
-        configuration = {"mode": settings.mode, "agent": self.agent, "user": self.user,
-                         "requester": self.requester, "prompt": self.prompt}
-        if self.state and any(self.state.get(key) != value for key, value in configuration.items()):
-            if args.stage in ("allow", "run", "capture", "preflight"):
-                self.state = {}
-            else:
-                raise RuntimeError("Lightning state belongs to another mode/agent or configuration; "
-                                   "start with ALLOW or use fresh MCCP_ARTIFACTS_DIR")
+        self.configuration = {
+            "mode": settings.mode, "agent": self.agent, "user": self.user,
+            "requester": self.requester, "prompt": self.prompt,
+            "apim_resource_id": settings.apim_resource_id, "arm_endpoint": settings.arm_endpoint,
+            "apim_api_version": settings.apim_api_version,
+            "apim_gateway_url": settings.apim_gateway_url, "apim_api_path": settings.apim_api_path,
+            "foundry_project_endpoint": settings.foundry_project_endpoint,
+            "foundry_account_resource_id": settings.foundry_account_resource_id,
+            "foundry_model_deployment": settings.foundry_model_deployment,
+            "foundry_openai_api_version": settings.foundry_openai_api_version,
+            "identity_provider": settings.identity_provider, "reasoning_effort": settings.reasoning_effort,
+            "cognitive_scope": settings.cognitive_scope,
+            "max_tokens": settings.lightning_max_tokens,
+        }
         self.rt = None
         if settings.is_local:
             from mccp.cli import local_runtime
@@ -159,15 +165,23 @@ class Lightning:
             self.rt = local_runtime(settings)
         agents, _ = build_inventory(replace(settings, mode="local"))
         self.record = find(agents, self.agent)
+        self.configuration.update(cloud=self.record.cloud, cost_center=self.record.cost_center)
+        if self.state and any(self.state.get(key) != value for key, value in self.configuration.items()):
+            if args.stage in ("allow", "run", "capture", "preflight"):
+                self.state = {}
+            else:
+                raise RuntimeError("Lightning state belongs to another mode/agent or configuration; "
+                                   "start with ALLOW or use fresh MCCP_ARTIFACTS_DIR")
         self.details: dict[str, Any] = {}
         self.last_outcome = ""
         self.needs_reset = False
+        self.recovery_value: str | None = None
+        self.owned_stop = self.state.get("owned_stop")
         self.arm_accepted_at: float | None = None
         self.preflight_checks: list[str] = []
 
     def save(self) -> None:
-        self.state.update(mode=self.settings.mode, agent=self.agent, user=self.user,
-                          requester=self.requester, prompt=self.prompt)
+        self.state.update(self.configuration)
         _write_json(self.state_path, self.state)
         if self.rt:
             from mccp.cli import save_local
@@ -223,9 +237,15 @@ class Lightning:
         if not re.fullmatch(r"contoso-[a-z0-9-]+", self.agent):
             raise GuardError("Lightning targets must be synthetic Contoso agent ids")
         if not self.settings.is_local:
+            if self.record.cloud != "azure":
+                raise GuardError("Live lightning is restricted to synthetic Azure demo agents")
             self.scope_guard()
 
     def call(self, stage: str) -> dict[str, Any]:
+        if stage == "allow":
+            self.state.pop("calls", None)
+            self.state.pop("receipt", None)
+            self.save()
         if self.rt:
             response = self.rt.call(self.agent, self.user, self.prompt, max_tokens=self.settings.lightning_max_tokens)
         else:
@@ -252,8 +272,8 @@ class Lightning:
         entry = {"result": result, "policy_step": step, "timestamp": utc_now_iso(),
                  "recorded_ns": time.time_ns(), "prompt": self.prompt, "user": self.user}
         if stage == "allow":
+            self.check_call(result, 200)
             self.state["calls"] = [entry]
-            self.state.pop("receipt", None)
         elif stage == "block":
             calls = self.state.get("calls", [])
             self.state["calls"] = [calls[0], entry] if calls else [entry]
@@ -268,21 +288,15 @@ class Lightning:
         context = Context(self.settings, writer, True, self.rt.simulator if self.rt else None, utc_now_iso(),
                           requested_by=self.requester)
         if not self.rt:
-            status, headers, _ = http_json(
-                "GET", f"{self.settings.arm_endpoint}{self.settings.apim_resource_id}/namedValues/killed-agents"
-                f"?api-version={self.settings.apim_api_version}", {"Authorization": f"Bearer {azure_token()}"},
-            )
-            context.named_value_etag = next((v for k, v in headers.items() if k.lower() == "etag"), "")
-            if status != 200 or not context.named_value_etag:
-                raise GuardError(f"Cannot safely update killed-agents without its ETag (HTTP {status})")
+            return self.mutate_azure(context, revive)
         order = KillOrder("agent", self.agent, "lightning gateway-only rehearsal", self.requester, revive=revive)
         if not revive:
-            if _contains(self.read_value(), self.agent):
+            current = self.read_value()
+            if _contains(current, self.agent):
                 raise GuardError("Agent is already killed; reset explicitly instead of claiming an existing kill")
-            # Arm recovery before PUT: a transport/receipt failure may follow a successful write.
+            self.recovery_value = csv_add(current, self.agent)
             self.needs_reset = True
         receipt = ApimNamedValueAdapter().apply(order, self.record, context)[0]
-        self.arm_accepted_at = context.response_monotonic if context.response_monotonic is not None else time.monotonic()
         if receipt.status not in ("APPLIED", "SIMULATED"):
             if not revive:
                 self.needs_reset = False
@@ -299,11 +313,136 @@ class Lightning:
             "reset" if revive else "kill", status=receipt.status, receipt=receipt.path, named_value=value,
         )
 
+    def named_value_snapshot(self) -> tuple[str, str, dict[str, Any]]:
+        url = (f"{self.settings.arm_endpoint}{self.settings.apim_resource_id}"
+               f"/namedValues/killed-agents?api-version={self.settings.apim_api_version}")
+        headers = {"Authorization": f"Bearer {azure_token()}"}
+        status, response_headers, body = http_json("GET", url, headers)
+        etag = next((v for k, v in response_headers.items() if k.lower() == "etag"), "")
+        properties = body.get("properties") if _is_json_object(body) else None
+        if status != 200 or not etag or not _is_json_object(properties):
+            raise GuardError(f"Cannot safely read killed-agents metadata/ETag (HTTP {status})")
+        if properties.get("secret") is not False or properties.get("keyVault"):
+            raise GuardError("Lightning requires a non-secret, non-Key-Vault killed-agents value")
+        value = self.read_value()
+        status, final_headers, _ = http_json("GET", url, headers)
+        final_etag = next((v for k, v in final_headers.items() if k.lower() == "etag"), "")
+        if status != 200 or final_etag != etag:
+            raise GuardError("killed-agents changed while reading; no write performed")
+        return etag, value, properties
+
+    def await_arm_update(self, status: int, headers: dict[str, str], body: Any) -> str:
+        lower = {k.lower(): v for k, v in headers.items()}
+        etag = lower.get("etag", "")
+        properties = body.get("properties", {}) if _is_json_object(body) else {}
+        provisioning = properties.get("provisioningState", "") if _is_json_object(properties) else ""
+        if not isinstance(provisioning, str):
+            raise RuntimeError("ARM update returned malformed provisioning state")
+        location = lower.get("location", "")
+        operation = lower.get("azure-asyncoperation", "")
+        pending = (status == 202 or provisioning.lower() in ("inprogress", "updating", "accepted", "running")
+                   or (not etag and bool(location or operation)))
+        if status not in (200, 201, 202):
+            raise RuntimeError(f"Named-value change failed: HTTP {status}; inspect Azure state before recovery")
+        if not pending and provisioning.lower() in ("failed", "canceled", "cancelled"):
+            raise RuntimeError(f"ARM named-value update {provisioning}")
+        if pending:
+            poll_url = location or operation
+            parsed, arm = urlparse(poll_url), urlparse(self.settings.arm_endpoint)
+            if (not poll_url or parsed.scheme != "https" or parsed.netloc != arm.netloc
+                    or not parsed.path.lower().startswith(self.settings.apim_resource_id.lower() + "/")):
+                raise GuardError("Pending ARM update has no trusted operation URL; no automatic reset is safe")
+            deadline = time.monotonic() + self.settings.lightning_arm_timeout
+            state = "InProgress"
+            for _ in range(60):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                status, result_headers, result = http_json(
+                    "GET", poll_url, {"Authorization": f"Bearer {azure_token()}"},
+                    timeout=min(self.settings.http_timeout, remaining),
+                )
+                if status not in (200, 201, 202):
+                    raise RuntimeError(f"ARM operation check failed: HTTP {status}; completion is unknown")
+                state = result.get("status", "") if _is_json_object(result) else ""
+                result_properties = result.get("properties", {}) if _is_json_object(result) else {}
+                if not state and _is_json_object(result_properties):
+                    state = result_properties.get("provisioningState", "")
+                if not isinstance(state, str):
+                    raise RuntimeError("ARM operation returned malformed completion state")
+                if state.lower() in ("failed", "canceled", "cancelled"):
+                    raise RuntimeError(f"ARM named-value update {state}")
+                if status != 202 and (state.lower() == "succeeded" or (location and not state)):
+                    etag = next((v for k, v in result_headers.items() if k.lower() == "etag"), etag)
+                    break
+                time.sleep(min(self.settings.lightning_arm_poll_interval, max(0, deadline - time.monotonic())))
+            else:
+                raise RuntimeError("ARM named-value update exceeded bounded polling; no automatic reset is safe")
+            if status == 202 or (state and state.lower() != "succeeded") or time.monotonic() >= deadline:
+                raise RuntimeError("ARM named-value update completion is unknown; no automatic reset is safe")
+        if not etag:
+            raise GuardError("ARM update returned no ownership ETag; inspect the demo stop before recovery")
+        return etag
+
+    def mutate_azure(self, context: Context, revive: bool) -> dict[str, Any]:
+        etag, current, properties = self.named_value_snapshot()
+        if revive:
+            if (not _is_json_object(self.owned_stop) or self.owned_stop.get("etag") != etag
+                    or self.owned_stop.get("value") != current
+                    or self.owned_stop.get("resource_id") != self.settings.apim_resource_id):
+                raise GuardError("RESET refused: current stop/version is not owned by this rehearsal; no PUT performed")
+        elif _contains(current, self.agent):
+            raise GuardError("Agent is already killed; no new stop is owned by this rehearsal")
+        new = csv_remove(current, self.agent) if revive else csv_add(current, self.agent)
+        request = named_value_request(self.settings, "killed-agents", new)
+        request["headers"] = {"If-Match": etag}
+        request["body"]["properties"] = {key: value for key, value in properties.items()
+                                         if key in ("displayName", "secret", "tags")}
+        request["body"]["properties"]["value"] = new
+        authorization = {"Authorization": f"Bearer {azure_token()}", "If-Match": etag}
+        if not revive:
+            self.needs_reset = True
+            self.owned_stop = None
+        # Recovery is armed at the send boundary, never while doing preliminary reads.
+        status, headers, body = http_json("PUT", request["url"], authorization, request["body"])
+        self.arm_accepted_at = time.monotonic()
+        if not revive and 400 <= status < 500:
+            self.needs_reset = False
+        owned_etag = self.await_arm_update(status, headers, body)
+        self.owned_stop = None if revive else {
+            "resource_id": self.settings.apim_resource_id, "etag": owned_etag, "value": new,
+        }
+        if revive:
+            self.needs_reset = False
+            self.state.pop("owned_stop", None)
+        else:
+            self.state["owned_stop"] = self.owned_stop
+        self.save()
+        actual_etag, value, _ = self.named_value_snapshot()
+        if actual_etag != owned_etag or value != new:
+            raise GuardError("Named-value read-back/version differs from this write; no automatic rollback is safe")
+        detail = {
+            "named_value": "killed-agents", "previous": current, "new": new,
+            "http_status": status, "etag": owned_etag,
+            "authorization_kind": "demo-operator-confirmation; not independent approval",
+            "resource_id": self.settings.apim_resource_id,
+        }
+        receipt = context.receipt(
+            action="revive" if revive else "kill", enforcement_point="apim-named-value",
+            target=self.agent, status="APPLIED", request=request, detail=detail,
+        )
+        self.state["receipt"] = {"path": receipt.path, "recorded_ns": time.time_ns()}
+        self.save()
+        self.details = receipt.detail
+        return self.result("reset" if revive else "kill", status="APPLIED", receipt=receipt.path, named_value=value)
+
     def prove(self) -> dict[str, Any]:
         calls = self.state.get("calls", [])
         if len(calls) != 2 or [c["result"]["stage"] for c in calls] != ["allow", "block"]:
             raise RuntimeError("PROVE requires a preceding ALLOW and BLOCK in the same artifacts directory")
         before, after = (c["result"] for c in calls)
+        self.check_call(before, 200)
+        self.check_call(after, 423)
         value = self.read_value()
         if (before["status"] != 200 or after["status"] != 423 or after["decision"] != "agent_killed"
                 or after["enforced_at"] != "gateway-inbound" or str(calls[1]["policy_step"]) != "5"
@@ -485,12 +624,11 @@ class Lightning:
                 response = self.call("poll")
                 if self.last_outcome == "budget_blocked":
                     raise RuntimeError("Foundry budget blocked; no retries permitted")
-                if (response["status"] == 423 and response["decision"] == "agent_killed"
-                        and response["backend_called"] is False):
+                if response["status"] == 423:
+                    self.check_call(response, 423)
                     seconds = round(time.monotonic() - start, 3)
                     break
-                if response["status"] != 200:
-                    raise RuntimeError(f"Propagation probe failed: HTTP {response['status']}")
+                self.check_call(response, 200)
             _write_json(self.directory / "propagation.json", {"propagation_seconds": seconds, "polls": polls})
             if seconds is None:
                 raise RuntimeError("Kill did not propagate within six bounded probes")
@@ -499,31 +637,41 @@ class Lightning:
 
     def cleanup(self) -> None:
         if self.needs_reset:
+            if self.rt and self.read_value() != self.recovery_value:
+                raise GuardError("Recovery refused: stop state changed or is not owned by this rehearsal")
+            if not self.rt and not self.owned_stop:
+                raise GuardError("Recovery refused: ARM completion/ownership is unknown; inspect the demo stop")
             try:
                 if self.last_outcome == "budget_blocked":
                     self.mutate(revive=True)
-                    print("Reset applied; verification skipped because Foundry budget is blocked. Do not retry.",
+                    print("Owned stop reset; inference verification skipped because Foundry budget is blocked. Do not retry.",
                           file=sys.stderr)
                 else:
                     self.execute("reset")
             except (RuntimeError, OSError, ValueError) as exc:
-                print("RECOVERY FAILED: run lightning reset with the same mode, --authorize and --confirm-rg; "
+                print("RECOVERY FAILED: inspect the demo stop and owned version before attempting lightning reset; "
                       f"{exc}", file=sys.stderr)
                 raise
 
     @contextmanager
-    def recovery(self):
+    def recovery(self, reset_on_success: bool = True):
         def interrupted(signum: int, frame: Any) -> None:
             raise KeyboardInterrupt
 
         previous = signal.signal(signal.SIGINT, interrupted)
         atexit.register(self.cleanup)
+        completed = False
         try:
             yield
+            completed = True
+        except (RuntimeError, OSError, ValueError, KeyboardInterrupt) as exc:
+            print(f"LIGHTNING FAILED: {exc or 'interrupted'}", file=sys.stderr)
+            raise
         finally:
             signal.signal(signal.SIGINT, signal.SIG_IGN)
             try:
-                self.cleanup()
+                if reset_on_success or not completed:
+                    self.cleanup()
             finally:
                 atexit.unregister(self.cleanup)
                 signal.signal(signal.SIGINT, previous)
@@ -637,6 +785,10 @@ def cmd_lightning(args: argparse.Namespace, settings: Settings, console: Console
         if args.stage in ("run", "capture"):
             with demo.recovery():
                 demo.sequence(console, capture=args.stage == "capture")
+        elif args.stage == "kill":
+            with demo.recovery(reset_on_success=False):
+                result = demo.execute("kill")
+                console.print(json.dumps(result) if args.format == "json" else demo.text(result))
         else:
             try:
                 result = demo.measure() if args.stage == "measure" else demo.execute(args.stage)
@@ -653,7 +805,7 @@ def cmd_lightning(args: argparse.Namespace, settings: Settings, console: Console
         console.print(f"REFUSED: {exc}")
         return 2
     except KeyboardInterrupt:
-        console.print("Interrupted; guarded reset attempted. Check reset verification before leaving.")
+        console.print("Interrupted. Check guarded recovery output and reset verification before leaving.")
         return 130
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"Lightning operation failed: {exc}") from exc

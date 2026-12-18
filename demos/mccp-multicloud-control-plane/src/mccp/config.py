@@ -129,6 +129,8 @@ class Settings:
     lightning_prompt: str = _text("MCCP_LIGHTNING_PROMPT")
     lightning_rg: str = _text("MCCP_LIGHTNING_RG")
     lightning_max_tokens: int = _integer("MCCP_LIGHTNING_MAX_TOKENS")
+    lightning_arm_timeout: float = _number("MCCP_LIGHTNING_ARM_TIMEOUT")
+    lightning_arm_poll_interval: float = _number("MCCP_LIGHTNING_ARM_POLL_INTERVAL")
     call_user: str = _text("MCCP_CALL_USER")
     call_prompt: str = _text("MCCP_CALL_PROMPT")
     max_tokens: int = _integer("MCCP_MAX_TOKENS")
@@ -155,6 +157,7 @@ class Settings:
             raise ValueError("mode must be local or azure")
         for name in (
             "http_timeout", "chat_timeout", "cli_timeout", "max_tokens", "lightning_max_tokens",
+            "lightning_arm_timeout", "lightning_arm_poll_interval",
             "access_review_max_days", "warn_pct", "breach_pct", "spike_factor", "throttle_forecast_pct",
             "tpm_per_agent", "agent_monthly_tokens", "user_monthly_tokens", "user_tier2_monthly_tokens",
         ):

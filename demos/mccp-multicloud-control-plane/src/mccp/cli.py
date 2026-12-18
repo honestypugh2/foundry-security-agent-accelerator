@@ -245,13 +245,16 @@ def build_parser(defaults: Settings | None = None) -> argparse.ArgumentParser:
 
     p = argparse.ArgumentParser(prog="mccp", description="Multi-cloud AI agent control plane (Contoso Health demo)")
     sub = p.add_subparsers(dest="command", required=True)
-    lightning = sub.add_parser("lightning", help="five-stage gateway kill-switch rehearsal")
+    lightning = sub.add_parser(
+        "lightning", help="five-stage gateway kill-switch rehearsal",
+        description="Five-stage gateway kill-switch rehearsal; Azure writes require scoped demo-operator confirmation, not independent approval.",
+    )
     stages = lightning.add_subparsers(dest="stage", required=True)
     for stage in ("preflight", "allow", "kill", "block", "prove", "reset", "run", "measure", "capture", "portal"):
         s = stages.add_parser(stage, parents=[common])
         s.add_argument("--agent", default="", help="override MCCP_LIGHTNING_AGENT")
-        s.add_argument("--authorize", action="store_true")
-        s.add_argument("--confirm-rg", default="")
+        s.add_argument("--authorize", action="store_true", help="demo-operator authorization; not independent approval")
+        s.add_argument("--confirm-rg", default="", help="Azure: exact approved demo resource group")
         s.add_argument("--step", action="store_true")
         s.set_defaults(func=cmd_lightning)
     sub.add_parser("demo", parents=[common], help="end-to-end local story").set_defaults(func=cmd_demo)

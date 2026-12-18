@@ -62,8 +62,12 @@ def read_named_value(settings: Settings, name: str, token: str) -> tuple[int, st
     url = (f"{settings.arm_endpoint}{settings.apim_resource_id}/namedValues/{name}/listValue"
            f"?api-version={settings.apim_api_version}")
     status, _, body = http_json("POST", url, {"Authorization": f"Bearer {token}"})
-    value = cast(dict[str, object], body).get("value", EMPTY_LIST_SENTINEL) if isinstance(body, dict) else EMPTY_LIST_SENTINEL
-    return status, str(value or EMPTY_LIST_SENTINEL)
+    if status != 200:
+        raise RuntimeError(f"cannot read named value {name}: HTTP {status}")
+    value = cast(dict[str, object], body).get("value") if isinstance(body, dict) else None
+    if not isinstance(value, str) or not value.strip():
+        raise RuntimeError(f"cannot read named value {name}: no non-empty value")
+    return status, value
 
 
 def subscription_request(settings: Settings, sid: str, state: str) -> dict[str, Any]:

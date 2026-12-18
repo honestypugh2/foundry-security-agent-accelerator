@@ -100,6 +100,21 @@ do not require these settings. Never commit your `.env`.
 After changing rehearsal settings, start again with ALLOW or use a fresh
 `MCCP_ARTIFACTS_DIR`; earlier evidence cannot be resumed with a different configuration.
 
+The presentation remains the same five-stage gateway rehearsal:
+**ALLOW -> KILL -> BLOCK -> PROVE -> RESET**, in both local and Azure modes.
+Local enforcement and receipts are explicitly **SIMULATED**, with no Azure writes.
+Live writes require `--authorize`, exact `--confirm-rg`, a synthetic Azure agent
+and the APIM lightning tag. These are **demo-operator authorization**, not independent
+approval or enterprise policy enforcement. A single operator can run this isolated
+demo. Independent, expiring, resource-bound approval remains work for anyone taking
+it further into consequential business actions or production.
+Azure preflight includes one billable synthetic inference request; it is
+non-mutating, not network-free.
+
+See the published [Azure validation guide](docs/mccp/Azure_Validation.md) for the
+presentation steps, prerequisites, evidence checklist, failure handling and the
+version-owned recovery and the additional controls needed beyond this demo.
+
 | Command | Does |
 |---|---|
 | `make demo` | Offline 12-scene demo |
@@ -117,7 +132,7 @@ After changing rehearsal settings, start again with ALLOW or use a fresh
 | `tests/mccp/` | Tests |
 | `infra/mccp/` | Bicep (`main.bicep`, `main.bicepparam`, 6 modules), gateway policy, KQL, `deploy.sh` |
 | `notebooks/mccp/` | Six walkthrough notebooks; pick this folder's `.venv` as the kernel |
-| `docs/mccp/` | Published architecture; local-only operator guides |
+| `docs/mccp/` | Published architecture and Azure validation; local-only presentation notes |
 | `data/mccp/` | Synthetic agents, budgets, ILLUSTRATIVE prices, usage fixture |
 | `otel/`, `datadog/` | OpenTelemetry Collector config, Datadog monitor and webhook payload |
 | `mccp/README.md` | Command reference |
@@ -127,6 +142,7 @@ After changing rehearsal settings, start again with ALLOW or use a fresh
 ## Documentation and repository hygiene
 
 * [Architecture](docs/mccp/Architecture.md): control planes, flows and diagrams.
+* [Azure validation](docs/mccp/Azure_Validation.md): single-operator validation and evidence boundaries.
 
 The operator's `Azure_Live_Demo.md`, `Demo_Runbook.md` and
 `Lightning_Portal_Tour.md` guides under `docs/mccp/` are local-only and ignored;

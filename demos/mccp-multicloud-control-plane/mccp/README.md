@@ -39,12 +39,27 @@ uv run pytest -q                                         # or: python3 -m unitte
 | `approve --user U --approver X [--authorize]` | Approval for more: adds the user to the `quota-tier2-users` named value |
 | `register-external [--agent A] [--authorize]` | Fixture-based DRY_RUN plans for AWS / Snowflake external-agent registration; no cloud calls. Azure-mode `--authorize` is rejected |
 | `policy-map` | Checks that every APIM XML element has a simulator function |
-| `lightning {preflight,allow,kill,block,prove,reset,run,measure,capture,portal}` | Five-stage gateway-only talk. Live mutations require explicit authorization, exact demo-group confirmation and the APIM lightning tag |
+| `lightning {preflight,allow,kill,block,prove,reset,run,measure,capture,portal}` | Five-stage gateway-only talk in local or Azure mode. Live writes require demo-operator authorization, exact demo-group confirmation and the APIM lightning tag |
 
 Common flags: `--mode local|azure`, `--format text|json`, `--no-color`, `--color`.
 Without `--authorize`, existing mutation commands write **DRY_RUN** receipts and change nothing.
-Lightning standalone kill/reset instead refuse; its local run/capture authorizes only
-the simulated named-value adapter. Live run/capture/measure require all live guards.
+Lightning standalone local kill/reset instead require `--authorize`; local run/capture
+authorizes only the simulated named-value adapter. The same ALLOW/KILL/BLOCK/PROVE/RESET
+stages and presentation output are retained. Local standalone KILL preserves a
+successful stop; failures attempt recovery only while the stop state is still owned
+by that rehearsal. Changed stop state is left untouched for explicit local recovery.
+Azure writes use conditional updates, wait for ARM completion and persist the
+written version. RESET refuses if the current version/value is not owned by that
+rehearsal. Unknown write completion or ownership requires operator inspection,
+not blind rollback. Use the same artifacts directory to resume a standalone RESET.
+`--authorize`, `--confirm-rg` and the requester label are demo-operator confirmation,
+not independent approval or authenticated approver identity.
+Azure preflight performs resource reads and one synthetic inference request; allow
+performs one inference request. Both can incur model charges, but neither changes
+Azure resource settings. Full Azure run/capture/measure additionally modifies only
+the selected synthetic agent in the demo gateway's `killed-agents` value.
+Independent, expiring, resource-bound approval remains required before extending
+this demo to consequential business actions or production; it is not implemented here.
 In local mode, `--authorize` changes only the simulated gateway (`artifacts/mccp/local_state.json`); Okta, ServiceNow and AWS stay DRY_RUN.
 `register-external` always remains DRY_RUN in local mode, including with `--authorize`.
 Live registration requires policy and exact, expiring, independent approval integration and is not implemented.
@@ -55,6 +70,7 @@ ordinary 429 responses retain their throttle retry hint.
 
 * [Deployment](../infra/mccp/README.md): infrastructure prerequisites and deployment
 * [Architecture](../docs/mccp/Architecture.md): planes, flows, diagrams
+* [Azure validation](../docs/mccp/Azure_Validation.md): supported single-operator workflow and evidence checklist
 
 The minute-by-minute `Demo_Runbook.md`, `Azure_Live_Demo.md` operations guide and
 `Lightning_Portal_Tour.md` are local-only operator references, not published files.

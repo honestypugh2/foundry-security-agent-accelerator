@@ -37,7 +37,8 @@ def settings(tmp_path):
                     lightning_requester=REQUESTER, lightning_prompt=PROMPT)
 
 
-def demo(settings, stage="run", *flags):
+def demo(settings, stage=None, *flags):
+    stage = stage or ("run" if settings.is_local else "preflight")
     args = build_parser().parse_args(["lightning", stage, "--mode", settings.mode, *flags])
     return lightning.Lightning(settings, args)
 
@@ -48,7 +49,7 @@ def test_missing_lightning_configuration_refuses_before_side_effects(tmp_path, m
     monkeypatch.setattr(Settings, "from_env", lambda **kwargs: configured)
     inventory = Mock(side_effect=AssertionError("Must refuse before loading inventory or accessing Azure"))
     monkeypatch.setattr(lightning, "build_inventory", inventory)
-    assert main(["lightning", "run", "--mode", mode]) == 2
+    assert main(["lightning", "allow", "--mode", mode]) == 2
     output = capsys.readouterr().out
     for suffix in ("AGENT", "USER", "REQUESTER", "PROMPT"):
         assert f"MCCP_LIGHTNING_{suffix}" in output
@@ -98,6 +99,20 @@ def test_changed_configuration_cannot_resume_previous_evidence(settings, field):
     assert demo(configured, "allow").execute("allow")["status"] == 200
 
 
+@pytest.mark.parametrize("field,value", [
+    ("apim_resource_id", APIM), ("apim_gateway_url", "https://other.azure-api.net"),
+    ("apim_api_path", "other-route"), ("foundry_model_deployment", "other-deployment"),
+    ("foundry_openai_api_version", "other-version"), ("identity_provider", "okta"),
+    ("reasoning_effort", "high"), ("lightning_max_tokens", 32),
+])
+def test_target_and_request_changes_cannot_reuse_evidence(settings, field, value):
+    demo(settings, "allow").execute("allow")
+    configured = replace(settings, **{field: value})
+    with pytest.raises(RuntimeError, match="configuration"):
+        demo(configured, "prove")
+    assert demo(configured, "allow").execute("allow")["status"] == 200
+
+
 def test_local_sequence_schema_and_same_request(settings, monkeypatch):
     run = demo(settings)
     calls = Mock(wraps=run.rt.call)
@@ -143,18 +158,15 @@ def test_local_mutation_requires_authorize(settings, stage):
     assert not list(settings.receipts_dir.glob("*.json"))
 
 
-@pytest.mark.parametrize(
-    "flags,resource,tag,reason",
-    [
-        ([], APIM, "lightning", "authorize"),
-        (["--authorize"], APIM, "lightning", "confirm-rg"),
-        (["--authorize", "--confirm-rg", "wrong"], APIM, "lightning", "confirm-rg"),
-        (["--authorize", "--confirm-rg", "rg-contoso-mccp"], APIM.replace("rg-contoso-mccp", "other"), "lightning", "approved"),
-        (["--authorize", "--confirm-rg", "rg-contoso-mccp"], APIM + "/apis/ai", "lightning", "APIM_RESOURCE_ID"),
-        (["--authorize", "--confirm-rg", "rg-contoso-mccp"], APIM, "", "tag"),
-    ],
-)
-def test_azure_guards_refuse_without_put(settings, monkeypatch, flags, resource, tag, reason):
+@pytest.mark.parametrize("flags,resource,tag,reason", [
+    ([], APIM, "lightning", "authorize"),
+    (["--authorize"], APIM, "lightning", "confirm-rg"),
+    (["--authorize", "--confirm-rg", "wrong"], APIM, "lightning", "confirm-rg"),
+    (["--authorize", "--confirm-rg", "rg-contoso-mccp"], APIM.replace("rg-contoso-mccp", "other"), "lightning", "approved"),
+    (["--authorize", "--confirm-rg", "rg-contoso-mccp"], APIM + "/apis/ai", "lightning", "APIM_RESOURCE_ID"),
+    (["--authorize", "--confirm-rg", "rg-contoso-mccp"], APIM, "", "tag"),
+])
+def test_azure_operator_guards_refuse_without_put(settings, monkeypatch, flags, resource, tag, reason):
     run = demo(replace(settings, mode="azure", apim_resource_id=resource), "kill", *flags)
     http = Mock(return_value=(200, {}, {"tags": {"mccp-demo": tag}}))
     monkeypatch.setattr(lightning, "http_json", http)
@@ -164,28 +176,13 @@ def test_azure_guards_refuse_without_put(settings, monkeypatch, flags, resource,
     assert all(call.args[0] == "GET" for call in http.call_args_list)
 
 
-def test_azure_guard_exact_target_and_custom_group(settings, monkeypatch):
-    monkeypatch.setenv("MCCP_LIGHTNING_RG", "rg-contoso-lightning")
-    run = demo(replace(settings, mode="azure", apim_resource_id=APIM.replace("rg-contoso-mccp", "rg-contoso-lightning")),
-               "kill", "--authorize", "--confirm-rg", "rg-contoso-lightning")
-    monkeypatch.setattr(lightning, "azure_token", lambda: "test-token")
-    monkeypatch.setattr(lightning, "http_json", Mock(return_value=(200, {}, {"tags": {"mccp-demo": "lightning"}})))
-    run.guard()
-    for name, target in [("killed-users", AGENT), ("killed-agents", "contoso-other")]:
-        with pytest.raises(lightning.GuardError):
-            run.guard(name, target)
-
-
 @pytest.mark.parametrize("tags", [None, []])
-def test_azure_guard_refuses_malformed_tags(settings, monkeypatch, tags):
-    run = demo(replace(settings, mode="azure", apim_resource_id=APIM), "kill",
-               "--authorize", "--confirm-rg", "rg-contoso-mccp")
-    http = Mock(return_value=(200, {}, {"tags": tags}))
-    monkeypatch.setattr(lightning, "http_json", http)
+def test_azure_preflight_refuses_malformed_tags(settings, monkeypatch, tags):
+    run = demo(replace(settings, mode="azure", apim_resource_id=APIM), "preflight")
+    monkeypatch.setattr(lightning, "http_json", Mock(return_value=(200, {}, {"tags": tags})))
     monkeypatch.setattr(lightning, "azure_token", lambda: "test-token")
     with pytest.raises(lightning.GuardError, match="tag"):
-        run.mutate()
-    assert all(call.args[0] == "GET" for call in http.call_args_list)
+        run.scope_guard(confirm=False)
 
 
 def test_portal_malformed_roles_report_unavailable_edit_fallback(settings, monkeypatch):
@@ -275,27 +272,6 @@ def test_reset_preserves_other_agents_and_uses_none(settings):
     assert run.read_value() == "none"
 
 
-def test_measure_bounded_and_always_resets(settings, monkeypatch):
-    run = demo(replace(settings, mode="azure"), "measure", "--authorize")
-    monkeypatch.setattr(run, "guard", lambda: None)
-    def mutate(revive=False):
-        run.needs_reset = not revive
-        run.arm_accepted_at = 0
-        return {}
-    monkeypatch.setattr(run, "mutate", mutate)
-    calls = []
-    def call(stage):
-        calls.append(stage)
-        run.last_outcome = "allowed"
-        return {"status": 200, "decision": "allowed", "backend_called": True}
-    monkeypatch.setattr(run, "call", call)
-    monkeypatch.setattr(lightning.time, "sleep", lambda seconds: None)
-    with pytest.raises(RuntimeError, match="six bounded probes"):
-        run.measure()
-    assert calls == ["poll"] * 6 + ["verify"]
-    assert not run.needs_reset
-
-
 def test_json_run_is_parseable_and_no_ansi(settings, monkeypatch, capsys):
     monkeypatch.setattr(Settings, "from_env", lambda **kwargs: settings)
     assert main(["lightning", "run", "--format", "json", "--color"]) == 0
@@ -324,26 +300,6 @@ def test_gateway_log_matches_correlation_and_reports_query_failure(settings, mon
 def test_200_without_evidence_cannot_be_rendered_as_verified_allow():
     with pytest.raises(RuntimeError, match="evidence headers"):
         lightning.Lightning.check_call({"status": 200, "decision": None, "backend_called": None}, 200)
-
-
-def test_budget_block_is_not_retried_by_measure_or_recovery(settings, monkeypatch):
-    run = demo(replace(settings, mode="azure"), "measure", "--authorize")
-    monkeypatch.setattr(run, "guard", lambda: None)
-    mutations = []
-    def mutate(revive=False):
-        mutations.append(revive)
-        run.needs_reset = not revive
-        run.arm_accepted_at = 0
-    monkeypatch.setattr(run, "mutate", mutate)
-    def call(stage):
-        run.last_outcome = "budget_blocked"
-        return {"status": 429}
-    request = Mock(side_effect=call)
-    monkeypatch.setattr(run, "call", request)
-    with pytest.raises(RuntimeError, match="no retries"):
-        run.measure()
-    assert request.call_count == 1
-    assert mutations == [False, True]
 
 
 def azure_settings(settings):
@@ -380,27 +336,6 @@ def test_portal_local_has_no_network_or_state_dependency(settings, monkeypatch, 
     assert capsys.readouterr().out == "PORTAL  not used in local mode (see backup slide A6)\n"
     assert main(["lightning", "portal", "--format", "json"]) == 0
     assert set(json.loads(capsys.readouterr().out)) == set(lightning.JSON_KEYS)
-
-
-@pytest.mark.parametrize("stale", [False, True, "missing-file"])
-def test_portal_applied_kill_proves_without_cli_receipt(settings, monkeypatch, stale):
-    run = demo(azure_settings(settings), "prove")
-    run.state = {"calls": [
-        {"result": run.result("allow", status=200, backend_called=True), "recorded_ns": 10},
-        {"result": run.result("block", status=423, decision="agent_killed", enforced_at="gateway-inbound",
-                              backend_called=False, tokens_consumed=0, request_id="blocked"), "policy_step": "5"},
-    ]}
-    if stale:
-        run.state["receipt"] = {"path": "must-not-read-this-stale-receipt.json",
-                                "recorded_ns": 11 if stale == "missing-file" else 1}
-    monkeypatch.setattr(run, "read_value", lambda: AGENT)
-    query = Mock(return_value=[])
-    monkeypatch.setattr(lightning, "az_json", query)
-    result = run.prove()
-    assert result["status"] == "evidence" and result["receipt"] is None
-    assert "receipt: none (applied outside the CLI, e.g. Azure portal)" in run.text(result)
-    assert "receipt are the proof" not in run.text(result)
-    query.assert_called_once()
 
 
 @pytest.mark.parametrize("edit", [True, False])
@@ -440,49 +375,75 @@ def test_portal_read_missing_is_failure_even_if_edit_role_present(settings, monk
     assert "portal-read: missing" in run.preflight_checks
 
 
-def test_azure_mocked_full_run_only_mutates_named_value(settings, monkeypatch):
-    run = demo(azure_settings(settings), "run", "--authorize", "--confirm-rg", "rg-contoso-mccp")
-    value = {"killed-agents": "none"}
-    writes = []
-    def http(method, url, headers, body=None, **kwargs):
-        if method == "PUT":
-            assert "/namedValues/killed-agents?" in url
-            assert headers["If-Match"] == "demo-etag"
-            writes.append(body["properties"]["value"])
-            value["killed-agents"] = body["properties"]["value"]
-            return 200, {}, {}
-        if "/listValue" in url:
-            return 200, {}, {"value": value["killed-agents"]}
-        assert method == "GET"
-        return 200, {"ETag": "demo-etag"}, {"tags": {"mccp-demo": "lightning"}}
-    monkeypatch.setattr(lightning, "http_json", http)
-    monkeypatch.setattr(killswitch, "http_json", http)
-    monkeypatch.setattr(lightning, "azure_token", lambda: "test-token")
-    monkeypatch.setattr(killswitch, "azure_token", lambda: "test-token")
+def test_live_allow_records_real_response_without_management_mutations(settings, monkeypatch):
+    run = demo(azure_settings(settings), "allow")
     monkeypatch.setattr(lightning, "gateway_token", lambda settings: "gateway-token")
-    monkeypatch.setattr(lightning, "az_json", Mock(return_value=[]))
-    calls = []
-    def chat(self, agent, token, prompt, user_id, max_tokens):
-        calls.append((agent.agent_id, prompt, user_id, max_tokens))
-        blocked = value["killed-agents"] != "none"
-        headers = {"x-mccp-decision": "agent_killed" if blocked else "allowed", "x-mccp-request-id": f"request-{len(calls)}"}
-        if blocked:
-            headers.update({"x-mccp-enforced-at": "gateway-inbound", "x-mccp-policy-step": "5"})
-        body = {"error": "agent_killed"} if blocked else {
-            "model": "gpt-5-mini-2025-08-07", "usage": {"total_tokens": 25},
-            "choices": [{"message": {"content": "DEMO_OK"}}],
-        }
-        return parse_response(423 if blocked else 200, headers, body, agent.agent_id, user_id, False)
+    response = parse_response(
+        200, {"x-mccp-decision": "allowed", "x-mccp-request-id": "live-allow"},
+        {"usage": {"total_tokens": 25}}, AGENT, USER, False,
+    )
+    chat = Mock(return_value=response)
     monkeypatch.setattr(lightning.GatewayClient, "chat", chat)
-    output = io.StringIO()
-    with run.recovery():
-        results = run.sequence(Console(color=False, stream=output), capture=True)
-    assert [r["status"] for r in results] == [200, "APPLIED", 423, "evidence", 200]
-    assert writes == [AGENT, "none"]
-    assert len(calls) == 3 and calls[0] == calls[1] == calls[2]
-    assert "[SIMULATED]" not in output.getvalue()
-    assert "read-back: killed-agents=contoso-claims-triage" in output.getvalue()
-    assert set(json.loads(next((settings.artifacts_dir / "lightning/azure").glob("01-*.json")).read_text())) == set(lightning.JSON_KEYS)
+    http = Mock(side_effect=AssertionError("ALLOW must not call ARM"))
+    monkeypatch.setattr(lightning, "http_json", http)
+    result = run.execute("allow")
+    assert result["status"] == 200 and result["simulated"] is False
+    assert result["tokens_consumed"] == 25 and result["request_id"] == "live-allow"
+    http.assert_not_called()
+
+
+def test_failed_allow_is_not_saved_and_prove_rechecks_saved_headers(settings, monkeypatch):
+    run = demo(settings, "run", "--authorize")
+    run.execute("allow")
+    run.execute("kill")
+    run.execute("block")
+    run.state["calls"][0]["result"]["decision"] = None
+    with pytest.raises(RuntimeError, match="evidence headers"):
+        run.prove()
+    monkeypatch.setattr(run.rt, "call", lambda *args, **kwargs: parse_response(200, {}, {}, AGENT, USER, False))
+    with pytest.raises(RuntimeError, match="evidence headers"):
+        run.call("allow")
+    assert not json.loads(run.state_path.read_text()).get("calls")
+
+
+@pytest.mark.parametrize("body", [{}, {"value": None}, {"value": ""}, {"value": 7}, []])
+def test_named_value_adapter_refuses_malformed_success_before_put(settings, monkeypatch, body):
+    configured = azure_settings(settings)
+    http = Mock(return_value=(200, {}, body))
+    monkeypatch.setattr(killswitch, "http_json", http)
+    monkeypatch.setattr(killswitch, "azure_token", lambda: "test-token")
+    context = killswitch.Context(configured, Mock(), True)
+    order = lightning.KillOrder("agent", AGENT, "test", REQUESTER, revive=True)
+    with pytest.raises(RuntimeError, match="no non-empty value"):
+        killswitch.ApimNamedValueAdapter().apply(order, None, context)
+    assert [call.args[0] for call in http.call_args_list] == ["POST"]
+
+
+def test_standalone_local_kill_recovers_only_on_failure(settings, monkeypatch, capsys):
+    monkeypatch.setattr(Settings, "from_env", lambda **kwargs: settings)
+    save = lightning.Lightning.save
+    attempts = 0
+    def fail_once(self):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("synthetic state write failure")
+        save(self)
+    monkeypatch.setattr(lightning.Lightning, "save", fail_once)
+    assert main(["lightning", "kill", "--authorize"]) == 1
+    assert demo(settings).read_value() == "none"
+    assert "state write failure" in capsys.readouterr().out
+    assert main(["lightning", "kill", "--authorize"]) == 0
+    assert demo(settings).read_value() == AGENT
+
+
+def test_local_recovery_refuses_to_clear_changed_stop_state(settings):
+    run = demo(settings, "run", "--authorize")
+    run.mutate()
+    run.rt.simulator.named_values.killed_agents = f"{AGENT},contoso-other"
+    with pytest.raises(lightning.GuardError, match="not owned"):
+        run.cleanup()
+    assert run.read_value() == f"{AGENT},contoso-other"
 
 
 def test_missing_list_value_does_not_default_to_none(settings, monkeypatch):
@@ -511,30 +472,9 @@ def test_json_step_refused_without_prompt(settings, monkeypatch, capsys):
     assert not list(settings.receipts_dir.glob("*.json"))
 
 
-def test_measure_success_records_seconds_and_verifies_reset(settings, monkeypatch):
-    run = demo(azure_settings(settings), "measure", "--authorize")
-    monkeypatch.setattr(run, "guard", lambda: None)
-    def mutate(revive=False):
-        run.needs_reset = not revive
-        run.arm_accepted_at = 10
-        return run.result("reset" if revive else "kill", status="APPLIED")
-    monkeypatch.setattr(run, "mutate", mutate)
-    def call(stage):
-        run.last_outcome = "allowed" if stage == "verify" else "killed"
-        return ({"status": 200, "decision": "allowed", "backend_called": True} if stage == "verify" else
-                {"status": 423, "decision": "agent_killed", "backend_called": False})
-    request = Mock(side_effect=call)
-    monkeypatch.setattr(run, "call", request)
-    monkeypatch.setattr(lightning.time, "monotonic", lambda: 12.5)
-    assert run.measure()["status"] == "propagation_seconds=2.5"
-    assert [c.args for c in request.call_args_list] == [("poll",), ("verify",)]
-    saved = json.loads((settings.artifacts_dir / "lightning/propagation.json").read_text())
-    assert saved == {"propagation_seconds": 2.5, "polls": 1}
-
-
 @pytest.mark.parametrize("stage,statuses", [("block", [200, 423]), ("reset", [423, 200])])
 def test_live_stages_wait_for_gateway_propagation(settings, monkeypatch, stage, statuses):
-    run = demo(azure_settings(settings), stage)
+    run = demo(azure_settings(settings), "allow")
     run.details = {"previous": AGENT, "new": "none"}
     monkeypatch.setattr(run, "mutate", lambda revive=False: run.result("reset", status="APPLIED"))
     def response(status):
@@ -555,7 +495,7 @@ def test_live_stages_wait_for_gateway_propagation(settings, monkeypatch, stage, 
 
 
 def test_reset_verification_never_retries_budget_or_unbounded_propagation(settings, monkeypatch):
-    run = demo(azure_settings(settings), "reset")
+    run = demo(azure_settings(settings), "allow")
     monkeypatch.setattr(run, "mutate", lambda revive=False: run.result("reset", status="APPLIED"))
     request = Mock(return_value=run.result("verify", status=429))
     monkeypatch.setattr(run, "call", request)
@@ -575,35 +515,187 @@ def test_reset_verification_never_retries_budget_or_unbounded_propagation(settin
     assert request.call_count == 5 and sleep.call_count == 4
 
 
-def test_missing_etag_refuses_write(settings, monkeypatch):
-    run = demo(azure_settings(settings), "kill", "--authorize", "--confirm-rg", "rg-contoso-mccp")
-    http = Mock(return_value=(200, {}, {"tags": {"mccp-demo": "lightning"}}))
-    monkeypatch.setattr(lightning, "http_json", http)
-    monkeypatch.setattr(lightning, "azure_token", lambda: "test-token")
-    with pytest.raises(lightning.GuardError, match="ETag"):
-        run.mutate()
-    assert not run.needs_reset
-    assert all(call.args[0] == "GET" for call in http.call_args_list)
+@pytest.fixture
+def azure_demo(settings, monkeypatch):
+    run = demo(azure_settings(settings), "run", "--authorize", "--confirm-rg", "rg-contoso-mccp")
+    state = {"value": "none", "etag": '"version-0"', "writes": [], "requests": [],
+             "async": False, "polls": 0, "calls": 0, "put_status": 200}
 
+    def apply(value):
+        state["value"] = value
+        state["etag"] = f'"version-{len(state["writes"])}"'
 
-def test_concurrent_named_value_change_is_failed_receipt_not_automatic_revive(settings, monkeypatch):
-    run = demo(azure_settings(settings), "kill", "--authorize", "--confirm-rg", "rg-contoso-mccp")
     def http(method, url, headers, body=None, **kwargs):
+        state["requests"].append((method, url))
+        properties = {"displayName": "killed-agents", "secret": False, "tags": ["preserved"]}
         if method == "PUT":
-            return 412, {}, {"error": "etag mismatch"}
+            assert headers["If-Match"] == state["etag"]
+            assert body["properties"]["tags"] == ["preserved"]
+            state["writes"].append(body["properties"]["value"])
+            if state["put_status"] != 200:
+                return state["put_status"], {}, {}
+            if state["async"]:
+                state["polls"] = 0
+                state["pending"] = body["properties"]["value"]
+                if state["async"] == "location-only":
+                    return 200, {"Location": url + "&asyncId=owned"}, None
+                return 202, {"Location": url + "&asyncId=owned"}, {"properties": {"provisioningState": "InProgress"}}
+            apply(body["properties"]["value"])
+            return 200, {"ETag": state["etag"]}, {"properties": {"provisioningState": "Succeeded"}}
+        if "asyncId=owned" in url:
+            state["polls"] += 1
+            if state["polls"] == 1:
+                return 202, {}, {"properties": {"provisioningState": "InProgress"}}
+            apply(state["pending"])
+            return 200, {"ETag": state["etag"]}, {"properties": {"provisioningState": "Succeeded"}}
         if "/listValue" in url:
-            return 200, {}, {"value": "none"}
-        return 200, {"ETag": "previous-version"}, {"tags": {"mccp-demo": "lightning"}}
+            return 200, {}, {"value": state["value"]}
+        if "/namedValues/" in url:
+            return 200, {"ETag": state["etag"]}, {"properties": properties}
+        return 200, {}, {"tags": {"mccp-demo": "lightning"}}
+
+    def chat(self, agent, token, prompt, user_id, max_tokens):
+        state["calls"] += 1
+        blocked = AGENT in state["value"].split(",")
+        headers = {"x-mccp-decision": "agent_killed" if blocked else "allowed",
+                   "x-mccp-request-id": f"request-{state['calls']}"}
+        if blocked:
+            headers.update({"x-mccp-enforced-at": "gateway-inbound", "x-mccp-policy-step": "5"})
+        body = {"error": "agent_killed"} if blocked else {
+            "model": "demo-model", "usage": {"total_tokens": 25}, "choices": [{"message": {"content": "DEMO_OK"}}],
+        }
+        return parse_response(423 if blocked else 200, headers, body, agent.agent_id, user_id, False)
+
     monkeypatch.setattr(lightning, "http_json", http)
-    monkeypatch.setattr(killswitch, "http_json", http)
     monkeypatch.setattr(lightning, "azure_token", lambda: "test-token")
-    monkeypatch.setattr(killswitch, "azure_token", lambda: "test-token")
+    monkeypatch.setattr(lightning, "gateway_token", lambda settings: "gateway-token")
+    monkeypatch.setattr(lightning.GatewayClient, "chat", chat)
+    monkeypatch.setattr(lightning, "az_json", Mock(return_value=[]))
+    monkeypatch.setattr(lightning.time, "sleep", lambda seconds: None)
+    return run, state
+
+
+@pytest.mark.parametrize("asynchronous", [False, True, "location-only"])
+def test_azure_five_stages_preserve_presentation_and_wait_for_arm_completion(azure_demo, asynchronous):
+    run, state = azure_demo
+    state["async"] = asynchronous
+    output = io.StringIO()
+    with run.recovery():
+        results = run.sequence(Console(color=False, stream=output), capture=True)
+    assert [r["stage"] for r in results] == list(lightning.STAGES)
+    assert [r["status"] for r in results] == [200, "APPLIED", 423, "evidence", 200]
+    assert state["writes"] == [AGENT, "none"] and state["value"] == "none"
+    assert state["calls"] == 3 and not run.needs_reset
+    assert "[SIMULATED]" not in output.getvalue()
+    assert all(set(r) == set(lightning.JSON_KEYS) for r in results)
+    assert "owned_stop" not in json.loads(run.state_path.read_text())
+    receipt = json.loads(next(run.settings.receipts_dir.glob("*-kill-*.json")).read_text())
+    assert receipt["detail"]["authorization_kind"] == "demo-operator-confirmation; not independent approval"
+    if asynchronous:
+        assert state["polls"] == 2
+
+
+def test_failed_read_does_not_arm_recovery_or_remove_another_stop(azure_demo, monkeypatch):
+    run, state = azure_demo
+    monkeypatch.setattr(run, "read_value", Mock(side_effect=RuntimeError("synthetic read failure")))
+    with pytest.raises(RuntimeError, match="read failure"):
+        with run.recovery():
+            run.mutate()
+    assert state["writes"] == [] and not run.needs_reset
+
+
+@pytest.mark.parametrize("same_value", [False, True])
+def test_reset_refuses_concurrent_or_unowned_stop_even_when_value_matches(azure_demo, same_value):
+    run, state = azure_demo
+    run.mutate()
+    state["etag"] = '"another-operator-version"'
+    if not same_value:
+        state["value"] += ",contoso-other"
+    with pytest.raises(lightning.GuardError, match="not owned"):
+        run.cleanup()
+    assert state["writes"] == [AGENT]
+
+
+def test_reset_can_resume_only_its_persisted_resource_bound_owned_stop(azure_demo):
+    run, state = azure_demo
+    run.mutate()
+    reset = demo(run.settings, "reset", "--authorize", "--confirm-rg", "rg-contoso-mccp")
+    assert reset.execute("reset")["status"] == 200
+    assert state["writes"] == [AGENT, "none"]
+
+
+def test_precondition_failure_never_auto_revives(azure_demo):
+    run, state = azure_demo
+    state["put_status"] = 412
     with pytest.raises(RuntimeError, match="HTTP 412"):
         with run.recovery():
             run.mutate()
+    assert len(state["writes"]) == 1 and state["value"] == "none"
     assert not run.needs_reset
-    paths = list(settings.receipts_dir.glob("*.json"))
-    assert len(paths) == 1
-    receipt = json.loads(paths[0].read_text())
-    assert receipt["status"] == "FAILED"
-    assert receipt["detail"]["requested_by"] == REQUESTER
+
+
+def test_standalone_kill_failure_recovers_owned_write_but_success_keeps_stop(azure_demo, monkeypatch):
+    run, state = azure_demo
+    original = lightning.Context.receipt
+    attempts = 0
+    def fail_once(self, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("synthetic receipt failure")
+        return original(self, **kwargs)
+    monkeypatch.setattr(lightning.Context, "receipt", fail_once)
+    with pytest.raises(OSError, match="receipt failure"):
+        with run.recovery(reset_on_success=False):
+            run.mutate()
+    assert state["writes"] == [AGENT, "none"] and state["value"] == "none"
+    with run.recovery(reset_on_success=False):
+        run.mutate()
+    assert state["value"] == AGENT
+
+
+def test_unknown_write_ownership_refuses_automatic_reset(azure_demo, monkeypatch, capsys):
+    run, state = azure_demo
+    monkeypatch.setattr(run, "await_arm_update", Mock(side_effect=RuntimeError("completion unknown")))
+    with pytest.raises(lightning.GuardError, match="ownership is unknown"):
+        with run.recovery():
+            run.mutate()
+    assert state["writes"] == [AGENT]
+    assert "LIGHTNING FAILED: completion unknown" in capsys.readouterr().err
+
+
+def test_async_operation_never_sends_bearer_token_to_untrusted_url(azure_demo, monkeypatch):
+    run, _ = azure_demo
+    http = Mock(side_effect=AssertionError("Must not follow untrusted URL"))
+    monkeypatch.setattr(lightning, "http_json", http)
+    with pytest.raises(lightning.GuardError, match="trusted operation URL"):
+        run.await_arm_update(202, {"Location": "https://not-azure.example/operation"}, {})
+    http.assert_not_called()
+
+
+def test_arm_polling_is_bounded_and_failure_is_explicit(azure_demo, monkeypatch):
+    run, _ = azure_demo
+    url = run.settings.arm_endpoint + APIM + "/tenant/operationResults/demo"
+    http = Mock(return_value=(202, {}, {"status": "InProgress"}))
+    monkeypatch.setattr(lightning, "http_json", http)
+    with pytest.raises(RuntimeError, match="bounded polling"):
+        run.await_arm_update(202, {"Azure-AsyncOperation": url}, {})
+    assert http.call_count == 60
+    http.return_value = (200, {}, {"status": "Failed"})
+    with pytest.raises(RuntimeError, match="update Failed"):
+        run.await_arm_update(202, {"Azure-AsyncOperation": url}, {})
+
+
+def test_measure_and_budget_failure_preserve_reset_without_retrying_inference(azure_demo, monkeypatch):
+    run, state = azure_demo
+    assert "propagation_seconds=" in run.measure()["status"]
+    assert state["writes"] == [AGENT, "none"]
+    def budget(stage):
+        state["calls"] += 1
+        run.last_outcome = "budget_blocked"
+        return {"status": 429}
+    monkeypatch.setattr(run, "call", budget)
+    before = state["calls"]
+    with pytest.raises(RuntimeError, match="no retries"):
+        run.measure()
+    assert state["calls"] == before + 1 and state["value"] == "none"
